@@ -2474,7 +2474,13 @@ GSTextureCache::DeviceMove GSTextureCache::ScaleMoveToDevice(int sx, int sy, int
 
 GSVector2i GSTextureCache::ScaleRenderTargetSize(const GSVector2i& sz, float scale)
 {
-	return GSVector2i(ScaleNativeToDevice(sz.x, scale), ScaleNativeToDevice(sz.y, scale));
+	const GSVector2 scale_vector = GetStereoScaleVector2(scale);
+	GSVector2i size(static_cast<int>(std::ceil(static_cast<float>(sz.x) * scale_vector.x)),
+		static_cast<int>(std::ceil(static_cast<float>(sz.y) * scale_vector.y)));
+	// Fractional upscale factors must still give both eyes integer pixel origins.
+	if (GetPackedStereoAxis() == GSPackedStereo::Axis::Horizontal)
+		size.x = (size.x + 1) & ~1;
+	return size;
 }
 
 void GSTextureCache::CombineAlignedInsideTargets(Target* target, GSTextureCache::Source* src)
@@ -2516,8 +2522,9 @@ void GSTextureCache::CombineAlignedInsideTargets(Target* target, GSTextureCache:
 							const u32 horizontal_offset = page_offset * t_psm.pgs.x;
 							const GSVector4i target_drect_unscaled = t->m_drawn_since_read + GSVector4i(horizontal_offset, vertical_offset).xyxy();
 
-							const GSVector4 source_rect = GSVector4(t->m_drawn_since_read) / GSVector4(t->m_unscaled_size).xyxy();
-							const GSVector4 target_drect = GSVector4(target_drect_unscaled) * target->m_scale;
+							const GSVector4 source_rect = (GSVector4(t->m_drawn_since_read) * GetStereoScaleVector4(t->m_scale)) /
+								GSVector4(t->m_texture->GetSize()).xyxy();
+							const GSVector4 target_drect = GSVector4(target_drect_unscaled) * GetStereoScaleVector4(target->m_scale);
 
 							const bool valid_color = t->m_valid_rgb;
 							const bool valid_alpha = (t->m_valid_alpha_high || t->m_valid_alpha_low) && (GSUtil::GetChannelMask(t->m_TEX0.PSM) & 0x8);
@@ -2578,7 +2585,7 @@ void GSTextureCache::RescaleHelper::CalcRescale(const Target* tgt)
 	// TODO Possible optimization: rescale only the validity rectangle of the old target texture into the new one.
 	m_clear = (m_size.x > tgt->m_unscaled_size.x || m_size.y > tgt->m_unscaled_size.y);
 	SetNewSize(m_size.max(tgt->m_unscaled_size), m_scale);
-	m_dRect = (GSVector4(GSVector4i::loadh(tgt->m_unscaled_size)) * GSVector4(m_scale)).ceil();
+	m_dRect = (GSVector4(GSVector4i::loadh(tgt->m_unscaled_size)) * GetStereoScaleVector4(m_scale)).ceil();
 	GL_INS("TC: Rescale: %dx%d: %dx%d @ %f -> %dx%d @ %f",
 		tgt->m_unscaled_size.x, tgt->m_unscaled_size.y,
 		tgt->m_texture->GetWidth(), tgt->m_texture->GetHeight(), tgt->m_scale,
@@ -3266,7 +3273,8 @@ GSTextureCache::Target* GSTextureCache::ProcessTargetAfterLookup(RescaleHelper& 
 		// texels per output pixel, so a truncated factor reads the wrong texel and, below 1x,
 		// truncates to a zero-wide box. Stretch those, the same way the draw's downscale-source
 		// copy does.
-		if (rescaler.m_scale == 1.0f && type == RenderTarget && std::floor(dst->GetScale()) == dst->GetScale())
+		const bool packed_rescale = IsPackedStereoEnabled() && dst->m_texture->IsPackedStereo();
+		if (rescaler.m_scale == 1.0f && type == RenderTarget && !packed_rescale && std::floor(dst->GetScale()) == dst->GetScale())
 		{
 			// When using native HPO, the top-left column/row of pixels are often not drawn. Clamp these away to avoid sampling black,
 			// causing bleeding into the edges of the downsampled texture.
@@ -3330,7 +3338,7 @@ GSTextureCache::Target* GSTextureCache::ProcessTargetAfterLookup(RescaleHelper& 
 		const bool scale_down = GSLocalMemory::m_psm[dst->m_TEX0.PSM].bpp > GSLocalMemory::m_psm[TEX0.PSM].bpp;
 		bool req_copy = true;
 		rescaler.SetNewSize(dst->m_unscaled_size, dst->m_scale);
-		rescaler.m_dRect = (GSVector4(dst->m_valid) * GSVector4(dst->m_scale)).ceil();
+		rescaler.m_dRect = (GSVector4(dst->m_valid) * GetStereoScaleVector4(dst->m_scale)).ceil();
 		GSVector4 source_rect = GSVector4(
 			static_cast<float>(dst->m_valid.x) / static_cast<float>(dst->m_unscaled_size.x),
 			static_cast<float>(dst->m_valid.y) / static_cast<float>(dst->m_unscaled_size.y),
@@ -3483,7 +3491,7 @@ GSTextureCache::Target* GSTextureCache::ProcessTargetAfterLookup(RescaleHelper& 
 					}
 
 					g_gs_device->StretchRectAuto(dst_match->m_texture, GSVector4(0, 0, 1, 1),
-						dst->m_texture, GSVector4(dst->GetUnscaledRect()) * GSVector4(dst->GetScale()),
+						dst->m_texture, GSVector4(dst->GetUnscaledRect()) * GetStereoScaleVector4(dst->GetScale()),
 						Nearest, 32, GSLocalMemory::m_psm[dst->m_TEX0.PSM].trbpp);
 
 					dst_match->m_valid_rgb = !used;
@@ -3907,7 +3915,7 @@ bool GSTextureCache::PreloadTarget(GIFRegTEX0 TEX0, const GSVector2i& size, cons
 									// The rows from native row change_height down survive, and that row starts at
 									// device row ceil(change_height * scale).
 									const int height_offset = ScaleNativeToDevice(change_height, old_dst->m_scale);
-									g_gs_device->CopyRect(old_dst->m_texture, tex, GSVector4i(0, height_offset, new_scaled_size.x, new_scaled_size.y), 0, 0);
+									g_gs_device->CopyRectPacked(old_dst->m_texture, tex, GSVector4i(0, height_offset, new_scaled_size.x, new_scaled_size.y), 0, 0);
 
 									g_gs_device->Recycle(old_dst->m_texture);
 									old_dst->m_texture = tex;
@@ -4031,7 +4039,7 @@ bool GSTextureCache::PreloadTarget(GIFRegTEX0 TEX0, const GSVector2i& size, cons
 							dst->ResetAlphaKnown(GSAlphaKnownBits::Known::Nothing());
 							dst->m_rt_alpha_scale = old_dst->m_rt_alpha_scale;
 
-							g_gs_device->CopyRect(old_dst->m_texture, dst->m_texture, copy_rect, 0, 0);
+							g_gs_device->CopyRectPacked(old_dst->m_texture, dst->m_texture, copy_rect, 0, 0);
 						}
 					}
 					GL_INS("TC: RT resize buffer for FBP 0x%x, %dx%d => %d,%d", old_dst->m_TEX0.TBP0, old_dst->m_valid.width(), old_dst->m_valid.height(), new_valid.width(), new_valid.height());
@@ -4171,7 +4179,7 @@ bool GSTextureCache::PreloadTarget(GIFRegTEX0 TEX0, const GSVector2i& size, cons
 							const u32 dst_bpp = GSLocalMemory::m_psm[dst->m_TEX0.PSM].trbpp;
 							const u32 src_bpp = (dst_bpp == 16) ? 16 : 32;
 							g_gs_device->StretchRectAuto(old_dst->m_texture, GSVector4(0, 0, 1, 1),
-								dst->m_texture, GSVector4(old_dst->GetUnscaledRect()) * GSVector4(dst->GetScale()), Nearest, src_bpp, dst_bpp);
+								dst->m_texture, GSVector4(old_dst->GetUnscaledRect()) * GetStereoScaleVector4(dst->GetScale()), Nearest, src_bpp, dst_bpp);
 
 							break;
 						}
@@ -4214,7 +4222,7 @@ bool GSTextureCache::PreloadTarget(GIFRegTEX0 TEX0, const GSVector2i& size, cons
 								{
 									// Same shape as the preload copy above: the rows from native row height_adjust
 									// down survive, and that row starts at device row ceil(height_adjust * scale).
-									g_gs_device->CopyRect(old_dst->m_texture, tex, GSVector4i(0, ScaleNativeToDevice(height_adjust, old_dst->m_scale), old_dst->m_texture->GetWidth(), old_dst->m_texture->GetHeight()), 0, 0);
+									g_gs_device->CopyRectPacked(old_dst->m_texture, tex, GSVector4i(0, ScaleNativeToDevice(height_adjust, old_dst->m_scale), old_dst->m_texture->GetWidth(), old_dst->m_texture->GetHeight()), 0, 0);
 									if (src && src->m_target && src->m_from_target == old_dst)
 									{
 										src->m_from_target = old_dst;
@@ -4534,7 +4542,7 @@ void GSTextureCache::Target::ScaleRTAlpha()
 			const GSVector2i rtsize(m_texture->GetSize());
 			// Ceil, like every other native-to-device rect in the cache: truncating the far edge left
 			// the last device column and row of the valid area un-corrected at a fractional scale.
-			const GSVector4i valid_rect = GSVector4i((GSVector4(m_valid) * GSVector4(m_scale)).ceil());
+			const GSVector4i valid_rect = GSVector4i((GSVector4(m_valid) * GetStereoScaleVector4(m_scale)).ceil());
 			GL_PUSH("TC: ScaleRTAlpha(valid=(%dx%d %d,%d=>%d,%d))", m_valid.width(), m_valid.height(), m_valid.x, m_valid.y, m_valid.z, m_valid.w);
 
 			if (GSTexture* temp_rt = g_gs_device->CreateCompatible(m_texture, rtsize, !GSVector4i::loadh(rtsize).eq(valid_rect)))
@@ -4542,7 +4550,7 @@ void GSTextureCache::Target::ScaleRTAlpha()
 				// Only copy up the valid area, since there's no point in "correcting" nothing.
 				const GSVector4 dRect(m_texture->GetRect().rintersect(valid_rect));
 				const GSVector4 sRect = dRect / GSVector4(rtsize.x, rtsize.y).xyxy();
-				g_gs_device->StretchRect(m_texture, sRect, temp_rt, dRect, ShaderConvert::RTA_CORRECTION, Nearest);
+				g_gs_device->StretchRectPacked(m_texture, sRect, temp_rt, dRect, ShaderConvert::RTA_CORRECTION, false);
 				g_gs_device->Recycle(m_texture);
 				const GSAlphaKnownRects::Key old_key = AlphaRectsKey();
 				m_texture = temp_rt;
@@ -4563,7 +4571,7 @@ void GSTextureCache::Target::UnscaleRTAlpha()
 		{
 			const GSVector2i rtsize(m_texture->GetSize());
 			// Ceil, for the same reason as ScaleRTAlpha above.
-			const GSVector4i valid_rect = GSVector4i((GSVector4(m_valid) * GSVector4(m_scale)).ceil());
+			const GSVector4i valid_rect = GSVector4i((GSVector4(m_valid) * GetStereoScaleVector4(m_scale)).ceil());
 			GL_PUSH("TC: UnscaleRTAlpha(valid=(%dx%d %d,%d=>%d,%d))", valid_rect.width(), valid_rect.height(), valid_rect.x, valid_rect.y, valid_rect.z, valid_rect.w);
 
 			if (GSTexture* temp_rt = g_gs_device->CreateCompatible(m_texture, rtsize, !GSVector4i::loadh(rtsize).eq(valid_rect)))
@@ -4571,7 +4579,7 @@ void GSTextureCache::Target::UnscaleRTAlpha()
 				// Only copy up the valid area, since there's no point in "correcting" nothing.
 				const GSVector4 dRect(m_texture->GetRect().rintersect(valid_rect));
 				const GSVector4 sRect = dRect / GSVector4(rtsize.x, rtsize.y).xyxy();
-				g_gs_device->StretchRect(m_texture, sRect, temp_rt, dRect, ShaderConvert::RTA_DECORRECTION, Nearest);
+				g_gs_device->StretchRectPacked(m_texture, sRect, temp_rt, dRect, ShaderConvert::RTA_DECORRECTION, false);
 				g_gs_device->Recycle(m_texture);
 				const GSAlphaKnownRects::Key old_key = AlphaRectsKey();
 				m_texture = temp_rt;
@@ -4620,9 +4628,8 @@ void GSTextureCache::ScaleTargetForDisplay(Target* t, const GIFRegTEX0& dispfb, 
 	// We're expanding, so create a new texture.
 	const int new_height = GSAlignTargetSize(std::max(t->m_unscaled_size.y, needed_height), scale);
 	const int new_width = GSAlignTargetSize(std::max(t->m_unscaled_size.x, needed_width), scale);
-	const int scaled_new_height = static_cast<int>(std::ceil(static_cast<float>(new_height) * scale));
-	const int scaled_new_width = static_cast<int>(std::ceil(static_cast<float>(new_width) * scale));
-	GSTexture* new_texture = g_gs_device->CreateCompatible(old_texture, scaled_new_width, scaled_new_height, false);
+	const GSVector2i scaled_size = ScaleRenderTargetSize(GSVector2i(new_width, new_height), scale);
+	GSTexture* new_texture = g_gs_device->CreateCompatible(old_texture, scaled_size, false);
 	if (!new_texture)
 	{
 		// Memory allocation failure, do our best to hobble along.
@@ -4771,7 +4778,7 @@ bool GSTextureCache::CopyRGBFromDepthToColor(Target* dst, Target* depth_src)
 		// Update RGB bits only.
 		g_gs_device->StretchRectAuto(
 			depth_src->m_texture, convert_rect / GSVector4(depth_src->GetUnscaledSize()).xyxy(),
-			tex, convert_rect * GSVector4(dst->GetScale()), Nearest, 32, 24);
+			tex, convert_rect * GetStereoScaleVector4(dst->GetScale()), Nearest, 32, 24);
 	}
 
 	// Copy in alpha if we're a new texture.
@@ -5994,7 +6001,10 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 	// starting elsewhere can own one pixel fewer, and the extra pixel pushed a one-row scroll of a
 	// full target one row past the texture and onto the CPU path.
 	const float scale = src->m_scale;
-	const DeviceMove device_move = ScaleMoveToDevice(sx, sy, dx, dy, w, h, scale);
+	const GSVector2 copy_scale = IsPackedStereoEnabled() ? GetStereoScaleVector2(scale) : GSVector2(scale, scale);
+	const DeviceMove move_x = ScaleMoveToDevice(sx, sy, dx, dy, w, h, copy_scale.x);
+	const DeviceMove move_y = ScaleMoveToDevice(sx, sy, dx, dy, w, h, copy_scale.y);
+	const DeviceMove device_move = {GSVector4i(move_x.src.x, move_y.src.y, move_x.src.z, move_y.src.w), GSVector4i(move_x.dst.x, move_y.dst.y, move_x.dst.z, move_y.dst.w)};
 	const int scaled_sx = device_move.src.x;
 	const int scaled_sy = device_move.src.y;
 	const int scaled_dx = device_move.dst.x;
@@ -6105,8 +6115,13 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 			{
 				const GSVector4i src_rect = GSVector4i(scaled_sx, scaled_sy, scaled_sx + scaled_w, scaled_sy + scaled_h);
 				// Fast memcpy()-like path for color targets.
-				g_gs_device->CopyRect(src->m_texture, tmp_texture, src_rect, scaled_sx, scaled_sy);
-				g_gs_device->CopyRect(tmp_texture, dst->m_texture, src_rect, scaled_dx, scaled_dy);
+				g_gs_device->CopyRectPacked(src->m_texture, tmp_texture,
+					src_rect,
+					scaled_sx, scaled_sy);
+
+				g_gs_device->CopyRectPacked(tmp_texture, dst->m_texture,
+					src_rect,
+					scaled_dx, scaled_dy);
 			}
 		}
 
@@ -6115,7 +6130,8 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 	else
 	{
 		const GSVector4 scaled_src_rect = GSVector4(scaled_sx, scaled_sy, scaled_sx + scaled_w, scaled_sy + scaled_h);
-		const GSVector4 src_rect = scaled_src_rect / (GSVector4(src->m_texture->GetSize()).xyxy());
+		const GSVector4 src_rect = scaled_src_rect / GSVector4(src->m_texture->GetSize()).xyxy();
+		const GSVector4 dst_rect(scaled_dx, scaled_dy, scaled_dx + scaled_w, scaled_dy + scaled_h);
 		if (SPSM == PSMT8H && SPSM == DPSM)
 		{
 			const GSVector4 dst_rect = GSVector4(scaled_dx, scaled_dy, (scaled_dx + scaled_w), (scaled_dy + scaled_h));
@@ -6134,7 +6150,7 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 		}
 		else
 		{
-			g_gs_device->CopyRect(src->m_texture, dst->m_texture, static_cast<GSVector4i>(scaled_src_rect), scaled_dx, scaled_dy);
+			g_gs_device->CopyRectPacked(src->m_texture, dst->m_texture, static_cast<GSVector4i>(scaled_src_rect), scaled_dx, scaled_dy);
 		}
 	}
 
@@ -6764,7 +6780,7 @@ void GSTextureCache::CopyPages(Target* src, u32 sbw, u32 src_offset, Target* dst
 	const GSVector2i& pgs = GSLocalMemory::m_psm[dst->m_TEX0.PSM].pgs;
 	const GSVector4i page_rc = GSVector4i::loadh(pgs);
 	const GSVector4 src_size = GSVector4(src->GetUnscaledSize()).xyxy();
-	const GSVector4 dst_scale = GSVector4(dst->GetScale());
+	const GSVector4 dst_scale = GetStereoScaleVector4(dst->GetScale());
 	GSDevice::MultiStretchRect* rects = static_cast<GSDevice::MultiStretchRect*>(alloca(sizeof(GSDevice::MultiStretchRect) * num_pages));
 	for (u32 i = 0; i < num_pages; i++)
 	{
@@ -6788,7 +6804,7 @@ void GSTextureCache::CopyPages(Target* src, u32 sbw, u32 src_offset, Target* dst
 	}
 
 	// No need to sort here, it's all from the same texture.
-	g_gs_device->DrawMultiStretchRects(rects, num_pages, dst->m_texture, shader);
+	g_gs_device->DrawMultiStretchRectsPacked(rects, num_pages, dst->m_texture, shader);
 	dst->m_alpha_rects.Clear();
 }
 
@@ -7158,6 +7174,8 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			GSTexture::Usage usage = outside_target ? dst->m_texture->GetUsage() : GSTexture::Texture;
 			GSTexture* sTex = dst->m_texture;
 			GSTexture* dTex = g_gs_device->FetchSurface(usage, w, h, outside_target ? 1 : tlevels, sTex->GetFormat(), true, PreferReusedLabelledTexture());
+			if (dTex && outside_target)
+				dTex->SetPackedStereoAxis(sTex->GetPackedStereoAxis());
 			if (!dTex) [[unlikely]]
 			{
 				Console.Error("Failed to allocate %dx%d texture for offset source", w, h);
@@ -7174,10 +7192,11 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 				if (dst->m_rt_alpha_scale)
 				{
 					const GSVector4 sRectF = GSVector4(area) / GSVector4(1, 1, sTex->GetWidth(), sTex->GetHeight());
-					g_gs_device->StretchRect(sTex, sRectF, dTex, GSVector4(area), ShaderConvert::RTA_DECORRECTION, Nearest);
+					g_gs_device->StretchRectPacked(
+						sTex, sRectF, dTex, GSVector4(area), ShaderConvert::RTA_DECORRECTION, false);
 				}
 				else
-					g_gs_device->CopyRect(sTex, dTex, area, 0, 0);
+					g_gs_device->CopyRectPacked(sTex, dTex, area, 0, 0);
 			}
 
 			src->m_texture = dTex;
@@ -7272,6 +7291,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 		channel_shuffle = GSRendererHW::GetInstance()->TestChannelShuffle(dst);
 
 		const bool is_8bits = TEX0.PSM == PSMT8 && !channel_shuffle;
+		const bool packed_indexed = is_8bits && IsPackedStereoEnabled() && dst->m_texture->IsPackedStereo();
 		if (is_8bits)
 		{
 			GL_INS("TC: Reading RT as a packed-indexed 8 bits format");
@@ -7325,11 +7345,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 		src->m_32_bits_fmt = dst->m_32_bits_fmt;
 
 		// Rounding up should never exceed the texture size (since it itself should be rounded up), but just in case.
-		GSVector2i new_size(
-			std::min(static_cast<int>(std::ceil(static_cast<float>(src->m_unscaled_size.x) * dst->m_scale)),
-				dst->m_texture->GetWidth()),
-			std::min(static_cast<int>(std::ceil(static_cast<float>(src->m_unscaled_size.y) * dst->m_scale)),
-				dst->m_texture->GetHeight()));
+		GSVector2i new_size = ScaleRenderTargetSize(src->m_unscaled_size, dst->m_scale).min(dst->m_texture->GetSize());
 
 		if (is_8bits)
 		{
@@ -7338,8 +7354,6 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 				// Unscale 8 bits textures, quality won't be nice but format is really awful
 				src->m_unscaled_size.x = tw;
 				src->m_unscaled_size.y = th;
-				new_size.x = tw;
-				new_size.y = th;
 			}
 			else
 			{
@@ -7350,9 +7364,8 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 				else
 					src->m_unscaled_size.y = dst->m_unscaled_size.y;
 
-				new_size.x = src->m_unscaled_size.x;
-				new_size.y = src->m_unscaled_size.y;
 			}
+			new_size = packed_indexed ? ScaleRenderTargetSize(src->m_unscaled_size, 1.0f) : src->m_unscaled_size;
 		}
 
 		// pitch conversion
@@ -7369,7 +7382,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 
 			//ASSERT(dst->m_TEX0.TBW > TEX0.TBW); // otherwise scale.x need to be reduced to make the larger texture fit (TODO)
 
-			//src->m_texture = g_gs_device->CreateRenderTarget(dstsize.x, dstsize.y, false);
+			//src->m_texture = g_gs_device->CreatePackedRenderTarget(dstsize.x, dstsize.y, false);
 
 			//GSVector4 size = GSVector4(dstsize).xyxy();
 			//GSVector4 scale = GSVector4(dst->m_texture->GetScale()).xyxy();
@@ -7397,7 +7410,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			//		GSVector4 sRect = GSVector4(GSVector4i(sx, sy).xyxy() + br) * scale / size;
 			//		GSVector4 dRect = GSVector4(GSVector4i(dx, dy).xyxy() + br) * scale;
 
-			//		g_gs_device->StretchRect(dst->m_texture, sRect, src->m_texture, dRect);
+			//		g_gs_device->StretchRectPacked(dst->m_texture, sRect, src->m_texture, dRect);
 
 			//		// TODO: this is quite a lot of StretchRect, do it with one Draw
 			//	}
@@ -7475,6 +7488,13 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 				return nullptr;
 			}
 
+			// Indexed conversion also writes a two-eye atlas. Mark it before placing
+			// each eye so neither conversion overwrites the other. (AI-assisted)
+			// Other games' indexed target conversions still need proper testing. (AI-assisted)
+			if (!is_8bits || packed_indexed)
+				dTex->SetPackedStereoAxis(sTex->GetPackedStereoAxis());
+			else
+				dTex->SetPackedStereoAxis(GSPackedStereo::Axis::None);
 			src->m_shared_texture = false;
 			src->m_target_direct = false;
 			m_target_memory_usage += dTex->GetMemUsage();
@@ -7485,11 +7505,11 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 				if (dst->m_rt_alpha_scale)
 				{
 					const GSVector4 sRectF = GSVector4(sRect) / GSVector4(1, 1, sTex->GetWidth(), sTex->GetHeight());
-					g_gs_device->StretchRect(
-						sTex, sRectF, dTex, GSVector4(destX, destY, sRect.width(), sRect.height()), ShaderConvert::RTA_DECORRECTION, Nearest);
+					g_gs_device->StretchRectPacked(
+						sTex, sRectF, dTex, GSVector4(destX, destY, sRect.width(), sRect.height()), ShaderConvert::RTA_DECORRECTION, false);
 				}
 				else
-					g_gs_device->CopyRect(sTex, dTex, sRect, destX, destY);
+					g_gs_device->CopyRectPacked(sTex, dTex, sRect, destX, destY);
 
 #ifdef PCSX2_DEVBUILD
 				if (GSConfig.UseDebugDevice)
@@ -7510,6 +7530,36 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 					}
 
 					const u32 destination_tbw = (dst->m_TEX0.TBP0 == TEX0.TBP0) ? (std::max<u32>(TEX0.TBW, 1u) * 64) : std::max<u32>(dst->m_TEX0.TBW, 1u) * 128;
+					const u32 source_tbw = std::max<u32>(dst->m_TEX0.TBW, 1u) * 64;
+					if (packed_indexed)
+					{
+						// The indexed shaders derive their bit addressing from absolute pixels.
+						// Give each conversion its own zero-based source and destination.
+						const GSVector4 source_eye_rect = sTex->PackedStereoPixels(GSVector4(sTex->GetRect()), 0);
+						const GSVector2i source_size = GSConfig.StereoDisableCorrectSbsFramebufferSize ?
+							sTex->GetSize() : GSVector2i(source_eye_rect.z, source_eye_rect.w);
+						const GSVector2i indexed_size = src->m_unscaled_size;
+						GSDevice::RecycledTexture source_eye(g_gs_device->CreateRenderTarget(source_size.x, source_size.y, sTex->GetFormat(), false));
+						GSDevice::RecycledTexture indexed_eye(g_gs_device->CreateRenderTarget(indexed_size.x, indexed_size.y, dTex->GetFormat(), false));
+						if (!source_eye || !indexed_eye)
+						{
+							Console.Error("TC: Failed to allocate eye images for indexed conversion");
+							delete src;
+							return nullptr;
+						}
+
+						for (unsigned eye = 0; eye < 2; eye++)
+						{
+							g_gs_device->StretchRect(sTex, sTex->PackedStereoUV(GSVector4(0, 0, 1, 1), eye),
+								source_eye.get(), GSVector4(source_eye->GetRect()), ShaderConvert::COPY, Nearest);
+							g_gs_device->ConvertToIndexedTexture(source_eye.get(), dst->m_scale, x_offset, y_offset, source_tbw,
+								dst->m_TEX0.PSM, indexed_eye.get(), destination_tbw, TEX0.PSM);
+							g_gs_device->StretchRect(indexed_eye.get(), dTex, dTex->PackedStereoPixels(GSVector4(dTex->GetRect()), eye),
+								ShaderConvert::COPY, Nearest);
+						}
+					}
+					else
+					{
 					if (!GSConfig.UserHacks_NativePaletteDraw && dst->GetScale() > 1.0f)
 					{
 						GSTexture::Usage usage = use_texture ? GSTexture::Texture : dst->m_texture->GetUsage();
@@ -7539,6 +7589,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 						g_gs_device->ConvertToIndexedTexture(sTex, dst->GetScale(), x_offset, y_offset,
 							std::max<u32>(dst->m_TEX0.TBW, 1u) * 64, dst->m_TEX0.PSM, dTex,
 							destination_tbw, TEX0.PSM);
+					}
 
 					// Adjust to match a PSMT8 texture (coordinates are double C32, we shouldn't be converting from anything else).
 					x_offset *= 2;
@@ -7557,7 +7608,8 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 						shader = ShaderConvert::RTA_DECORRECTION;
 
 					const GSVector4 sRectF = GSVector4(sRect) / GSVector4(1, 1, sTex->GetWidth(), sTex->GetHeight());
-					g_gs_device->StretchRect(sTex, sRectF, dTex, GSVector4(destX, destY, new_size.x, new_size.y), shader, Nearest);
+					g_gs_device->StretchRectPacked(
+						sTex, sRectF, dTex, GSVector4(destX, destY, new_size.x, new_size.y), shader, false);
 				}
 
 #ifdef PCSX2_DEVBUILD
@@ -7742,8 +7794,9 @@ GSTextureCache::Source* GSTextureCache::CreateMergedSource(GIFRegTEX0 TEX0, GIFR
 	const int tex_height = ((region.HasY() ? region.GetHeight() : (1 << TEX0.TH)) + (psm_s.bs.y - 1)) & ~(psm_s.bs.y - 1);
 	// Ceil: the page copies queued below land at rect * scale in this texture, so a truncated
 	// allocation would be smaller than what gets written into it.
-	const int scaled_width = ScaleNativeToDevice(tex_width, scale);
-	const int scaled_height = ScaleNativeToDevice(tex_height, scale);
+	const GSVector2i scaled_size = ScaleRenderTargetSize(GSVector2i(tex_width, tex_height), scale);
+	const int scaled_width = scaled_size.x;
+	const int scaled_height = scaled_size.y;
 
 	// Compute new end block based on size.
 	const u32 end_block = GSLocalMemory::m_psm[TEX0.PSM].info.bn(tex_width - 1, tex_height - 1, TEX0.TBP0, TEX0.TBW);
@@ -7818,7 +7871,7 @@ GSTextureCache::Source* GSTextureCache::CreateMergedSource(GIFRegTEX0 TEX0, GIFR
 		// Upload texture -> render target.
 		const bool linear = (scale != 1.0f);
 		copy_queue[copy_count++] = {GSVector4(rect) / GSVector4(lmtex->GetSize()).xyxy(),
-			GSVector4(rect) * GSVector4(scale).xyxy(), lmtex, BilnIf(linear), 0xf};
+			GSVector4(rect) * GetStereoScaleVector4(scale).xyxy(), lmtex, BilnIf(linear), 0xf};
 	};
 
 	// The idea: loop through pages that this texture covers, find targets which overlap, and copy them in.
@@ -7940,10 +7993,10 @@ GSTextureCache::Source* GSTextureCache::CreateMergedSource(GIFRegTEX0 TEX0, GIFR
 							GL_INS("TC:  Copy from %d,%d -> %d,%d (%dx%d)", src_x, src_y, dst_x, dst_y, copy_width, copy_height);
 							copy_queue[copy_count++] = {
 								(GSVector4(src_x, src_y, src_x + copy_width, src_y + copy_height) *
-									GSVector4(t->m_scale).xyxy()) /
+									GetStereoScaleVector4(t->m_scale).xyxy()) /
 									GSVector4(t->m_texture->GetSize()).xyxy(),
 								GSVector4(dst_x, dst_y, dst_x + copy_width, dst_y + copy_height) *
-									GSVector4(scale).xyxy(),
+									GetStereoScaleVector4(scale).xyxy(),
 								t->m_texture, BilnIf(linear), 0xf};
 						}
 
@@ -8004,6 +8057,8 @@ GSTextureCache::Source* GSTextureCache::CreateMergedSource(GIFRegTEX0 TEX0, GIFR
 
 	// Allocate our render target for drawing everything to.
 	GSTexture* dtex = g_gs_device->CreateFeedbackTarget(scaled_width, scaled_height, GSTexture::Format::Color, true);
+	if (dtex)
+		dtex->SetPackedStereoAxis(GetPackedStereoAxis());
 	if (!dtex) [[unlikely]]
 	{
 		Console.Error("Failed to allocate %dx%d merged dest texture", scaled_width, scaled_height);
@@ -8012,9 +8067,14 @@ GSTextureCache::Source* GSTextureCache::CreateMergedSource(GIFRegTEX0 TEX0, GIFR
 	DevCon.Warning("Merged %d", m_source_memory_usage);
 	m_source_memory_usage += dtex->GetMemUsage();
 
-	// Sort rect list by the texture, we want to batch as many as possible together.
-	g_gs_device->SortMultiStretchRects(copy_queue, copy_count);
-	g_gs_device->DrawMultiStretchRects(copy_queue, copy_count, dtex);
+	// Local-memory preloads can cover part of a page copied from a target.
+	// Draw them first so the newer framebuffer contents take precedence.
+	GSDevice::MultiStretchRect* const targets = std::partition(copy_queue, copy_queue + copy_count,
+		[lmtex](const GSDevice::MultiStretchRect& rect) { return rect.src == lmtex; });
+	const u32 preload_count = static_cast<u32>(targets - copy_queue);
+	g_gs_device->DrawMultiStretchRectsPacked(copy_queue, preload_count, dtex, ShaderConvert::COPY);
+	g_gs_device->SortMultiStretchRects(targets, copy_count - preload_count);
+	g_gs_device->DrawMultiStretchRectsPacked(targets, copy_count - preload_count, dtex, ShaderConvert::COPY);
 
 	if (lmtex)
 		g_gs_device->Recycle(lmtex);
@@ -8365,11 +8425,14 @@ GSTextureCache::Target* GSTextureCache::Target::Create(GIFRegTEX0 TEX0, int w, i
 
 	w = GSAlignTargetSize(w, scale);
 	h = GSAlignTargetSize(h, scale);
-	const int scaled_w = static_cast<int>(std::ceil(static_cast<float>(w) * scale));
-	const int scaled_h = static_cast<int>(std::ceil(static_cast<float>(h) * scale));
+	const GSVector2i scaled_size = ScaleRenderTargetSize(GSVector2i(w, h), scale);
+	const int scaled_w = scaled_size.x;
+	const int scaled_h = scaled_size.y;
 	GSTexture::Usage usage = type == RenderTarget ? GSTexture::FeedbackTarget : g_gs_device->GetDepthStencilUsage();
 	GSTexture::Format format = type == RenderTarget ? GSTexture::Format::Color : GSTexture::Format::DepthStencil;
 	GSTexture* texture = g_gs_device->FetchSurface(usage, scaled_w, scaled_h, 1, format, clear, PreferReusedLabelledTexture());
+	if (texture)
+		texture->SetPackedStereoAxis(GetPackedStereoAxis());
 	if (!texture)
 		return nullptr;
 
@@ -8412,7 +8475,7 @@ GSTexture* GSTextureCache::LookupPaletteSource(u32 CBP, u32 CPSM, u32 CBW, GSVec
 			// If we're using native scaling we can take this opertunity to downscale the target, it should maintain this.
 			if (GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && t->m_scale > 1.0f)
 			{
-				GSTexture* tex = g_gs_device->CreateCompatible(t->m_texture, t->GetUnscaledSize(), false);
+				GSTexture* tex = g_gs_device->CreateCompatible(t->m_texture, ScaleRenderTargetSize(t->GetUnscaledSize(), 1.0f), false);
 				if (!tex)
 					return nullptr;
 
@@ -8567,7 +8630,8 @@ GSTextureCache::ReadIssue GSTextureCache::IssueRead(Target* t, const GSVector4i&
 
 	GL_PERF("TC: Read Back Target: (0x%x)[fmt: 0x%x]. Size %dx%d", TEX0.TBP0, TEX0.PSM, r.width(), r.height());
 
-	const GSVector4 src(GSVector4(r) * GSVector4(t->m_scale) / GSVector4(t->m_texture->GetSize()).xyxy());
+	const bool packed_read = IsPackedStereoEnabled() && t->m_texture->IsPackedStereo();
+	const GSVector4 src(GSVector4(r) * (packed_read ? GetStereoScaleVector4(t->m_scale) : GSVector4(t->m_scale)) / GSVector4(t->m_texture->GetSize()).xyxy());
 	const GSVector4i drc(0, 0, r.width(), r.height());
 
 	// A 16-bit color readback at native scale doesn't need the GPU format-convert pass:
@@ -8575,7 +8639,7 @@ GSTextureCache::ReadIssue GSTextureCache::IssueRead(Target* t, const GSVector4i&
 	// pass otherwise sits inside the synchronous readback window (submit -> fence wait),
 	// where a whole extra render pass costs far more than packing a small rect on the CPU
 	// (games that read back every frame pay it 3+ times per frame, e.g. OutRun 2006).
-	const bool cpu_convert_rgb5a1 = ps_shader == ShaderConvert::RGB5A1_TO_16_BITS &&
+	const bool cpu_convert_rgb5a1 = !packed_read && ps_shader == ShaderConvert::RGB5A1_TO_16_BITS &&
 		t->m_type == RenderTarget && t->m_scale == 1.0f &&
 		t->m_texture->GetFormat() == GSTexture::Format::Color;
 	if (cpu_convert_rgb5a1)
@@ -8585,7 +8649,7 @@ GSTextureCache::ReadIssue GSTextureCache::IssueRead(Target* t, const GSVector4i&
 	}
 
 	const bool direct_read =
-		(t->m_type == RenderTarget && t->m_scale == 1.0f && ps_shader == ShaderConvert::COPY) || cpu_convert_rgb5a1;
+		!packed_read && ((t->m_type == RenderTarget && t->m_scale == 1.0f && ps_shader == ShaderConvert::COPY) || cpu_convert_rgb5a1);
 
 	// GSHardwareDownloadMode::Asynchronous: issue the copy into a throwaway staging texture
 	// and retire it at a later VSync, so nothing here ever waits on a fence.
@@ -8658,7 +8722,8 @@ GSTextureCache::ReadIssue GSTextureCache::IssueRead(Target* t, const GSVector4i&
 		GSTexture* tmp = g_gs_device->CreateRenderTarget(drc.z, drc.w, fmt, false);
 		if (tmp)
 		{
-			g_gs_device->StretchRect(t->m_texture, src, tmp, GSVector4(drc), ps_shader, Nearest);
+			const unsigned eye = GSConfig.StereoDominantEye == GSStereoDominantEye::Right ? 1 : 0;
+			g_gs_device->StretchRect(t->m_texture, packed_read ? t->m_texture->PackedStereoUV(src, eye) : src, tmp, GSVector4(drc), ps_shader, Nearest);
 			dltex->get()->CopyFromTexture(drc, tmp, drc, 0, true);
 			g_gs_device->Recycle(tmp);
 		}
@@ -8912,7 +8977,21 @@ void GSTextureCache::Read(Source* t, const GSVector4i& r)
 	if (!PrepareDownloadTexture(drc.z, drc.w, GSTexture::Format::Color, &m_color_download_texture))
 		return;
 
-	m_color_download_texture->CopyFromTexture(drc, t->m_texture, r, 0, true);
+	GSDevice::RecycledTexture staging;
+	GSTexture* source = t->m_texture;
+	GSVector4i source_rect = r;
+	if (IsPackedStereoEnabled() && source->IsPackedStereo())
+	{
+		staging.reset(g_gs_device->CreateRenderTarget(drc.z, drc.w, GSTexture::Format::Color, false));
+		if (!staging)
+			return;
+		const GSVector4 uv = GSVector4(r) * GetStereoScaleVector4(t->m_scale) / GSVector4(source->GetSize()).xyxy();
+		const unsigned eye = GSConfig.StereoDominantEye == GSStereoDominantEye::Right ? 1 : 0;
+		g_gs_device->StretchRect(source, source->PackedStereoUV(uv, eye), staging.get(), GSVector4(drc), ShaderConvert::COPY, Nearest);
+		source = staging.get();
+		source_rect = drc;
+	}
+	m_color_download_texture->CopyFromTexture(drc, source, source_rect, 0, true);
 	m_color_download_texture->Flush();
 
 	if (m_color_download_texture->Map(drc))
@@ -9459,7 +9538,7 @@ void GSTextureCache::Target::Update(bool cannot_scale)
 		GSDevice::MultiStretchRect& drect = drects[ndrects++];
 		drect.src = t;
 		drect.src_rect = GSVector4(update_r - t_offset) / t_sizef;
-		drect.dst_rect = GSVector4(update_r) * GSVector4(m_scale);
+		drect.dst_rect = GSVector4(update_r) * GetStereoScaleVector4(m_scale);
 		drect.filter = BilnIf(linear && (is_depth || m_dirty[i].req_linear || override_linear));
 
 		// Copy the new GS memory content into the destination texture.
@@ -9498,7 +9577,7 @@ void GSTextureCache::Target::Update(bool cannot_scale)
 			shader = shader.SetShader(ShaderConvert::RTA_CORRECTION);
 		}
 
-		g_gs_device->DrawMultiStretchRects(drects, ndrects, m_texture, shader);
+		g_gs_device->DrawMultiStretchRectsPacked(drects, ndrects, m_texture, shader);
 	}
 
 	const bool full_alpha_upload = transferring_alpha && bpp >= 16 && !m_dirty.MoreThanOne() && total_rect.eq(m_valid);
@@ -9526,28 +9605,8 @@ void GSTextureCache::Target::Update(bool cannot_scale)
 
 	g_gs_device->Recycle(t);
 
-	if (m_type == DepthStencil && g_texture_cache->GetTemporaryZ() != nullptr)
-	{
-		if (g_texture_cache->GetTemporaryZInfo().ZBP == m_TEX0.TBP0)
-		{
-			const GSTextureCache::TempZAddress z_address_info = g_texture_cache->GetTemporaryZInfo();
-			if (m_TEX0.TBP0 == z_address_info.ZBP)
-			{
-				//GL_CACHE("TC: RT in RT Updating Z copy on draw %lld z_offset %d", s_n, z_address_info.offset);
-				const GSVector4i dRect = GSVector4i(
-					total_rect.x * m_scale,
-					(z_address_info.offset + total_rect.y) * m_scale,
-					(total_rect.z + (1.0f / m_scale)) * m_scale,
-					(z_address_info.offset + total_rect.w + (1.0f / m_scale)) * m_scale);
-				g_gs_device->StretchRectAuto(m_texture,
-					GSVector4(total_rect.x / static_cast<float>(m_unscaled_size.x),
-					          total_rect.y / static_cast<float>(m_unscaled_size.y),
-					          (total_rect.z + (1.0f / m_scale)) / static_cast<float>(m_unscaled_size.x),
-					          (total_rect.w + (1.0f / m_scale)) / static_cast<float>(m_unscaled_size.y)),
-					g_texture_cache->GetTemporaryZ(), GSVector4(dRect), Nearest);
-			}
-		}
-	}
+	if (m_type == DepthStencil && g_texture_cache->GetTemporaryZ() && g_texture_cache->GetTemporaryZInfo().ZBP == m_TEX0.TBP0)
+		g_texture_cache->CopyTemporaryZ(this, total_rect, true);
 
 	m_dirty.clear();
 }
@@ -9729,7 +9788,20 @@ bool GSTextureCache::Target::ResizeTexture(int new_unscaled_width, int new_unsca
 	if (m_texture->GetState() == GSTexture::State::Dirty)
 	{
 		const GSVector4i rc = require_new_rect ? new_rect : GSVector4i::loadh(size.min(new_size));
-		if (tex->IsDepthLike())
+		if (IsPackedStereoEnabled() && m_texture->IsPackedStereo())
+		{
+			// Explicit rectangles describe the destination of a full-source rescale
+			// or relocation. Only ordinary growth/shrink copies crop the source.
+			const GSVector4 uv = require_new_rect ? GSVector4(0, 0, 1, 1) :
+				GSVector4(rc) / GSVector4(m_texture->GetSize()).xyxy();
+			// Depth attachments need the depth-output variant, including packed resizes.
+			// Other backends still need proper testing. (AI-assisted)
+			const ShaderConvertSelector shader = GetConvertShader(m_texture, tex, 32, 32);
+			for (unsigned eye = 0; eye < 2; eye++)
+				g_gs_device->StretchRect(m_texture, m_texture->PackedStereoUV(uv, eye), tex,
+					tex->PackedStereoPixels(GSVector4(rc), eye), shader, BilnIf(tex->IsDepthStencil()));
+		}
+		else if (tex->IsDepthLike())
 		{
 			// Can't do partial copies in DirectX for depth textures, and it's probably not ideal in other
 			// APIs either. So use a fullscreen quad setting depth instead.
@@ -10108,16 +10180,35 @@ GSTextureCache::TempZAddress GSTextureCache::GetTemporaryZInfo()
 	return m_temporary_z_info;
 }
 
-void GSTextureCache::SetTemporaryZInfo(u32 address, u32 offset, u32 rt_offset)
-{
-	m_temporary_z_info.ZBP = address;
-	m_temporary_z_info.offset = offset;
-	m_temporary_z_info.rt_offset = rt_offset;
-	m_temporary_z_info.rect_since = GSVector4i::zero();
-}
 void GSTextureCache::SetTemporaryZInfo(TempZAddress address_info)
 {
 	m_temporary_z_info = address_info;
+}
+
+void GSTextureCache::CopyTemporaryZ(const Target* depth, const GSVector4i& rect, bool to_temporary)
+{
+	if (rect.rempty())
+		return;
+
+	GSTexture* const texture = depth->m_texture;
+	const GSVector4 scale = GetStereoScaleVector4(depth->m_scale);
+	const GSVector4 offset = GSVector4(m_temporary_z_info.depth_to_temp).xyxy() * scale;
+	const GSVector4 padding = GSVector4(0.0f, 0.0f, scale.z / depth->m_scale, scale.w / depth->m_scale);
+	const GSVector4 bounds = GSVector4(texture->GetSize()).xyxy().min(GSVector4(m_temporary_z->GetSize()).xyxy() - offset);
+	const GSVector4 min = (GSVector4::zero() - offset).max(GSVector4::zero());
+	const GSVector4 scaled_rect = GSVector4(rect) * scale + padding;
+	const GSVector4 start = scaled_rect.max(min);
+	const GSVector4 end = scaled_rect.min(bounds);
+	const GSVector4 depth_rect(start.x, start.y, end.z, end.w);
+	if (depth_rect.x >= depth_rect.z || depth_rect.y >= depth_rect.w)
+		return;
+
+	const GSVector4 temp_rect = depth_rect + offset;
+	GSTexture* const src = to_temporary ? texture : m_temporary_z;
+	GSTexture* const dst = to_temporary ? m_temporary_z : texture;
+	const GSVector4 src_rect = (to_temporary ? depth_rect : temp_rect) / GSVector4(src->GetSize()).xyxy();
+	g_gs_device->StretchRectPacked(src, src_rect, dst, to_temporary ? temp_rect : depth_rect, ShaderConvert::DEPTH_COPY, false);
+	g_perfmon.Put(GSPerfMon::TextureCopies, 1);
 }
 
 void GSTextureCache::SetTemporaryZ(GSTexture* temp_z)

@@ -15,6 +15,8 @@ layout(std140, binding = 1) uniform cb20
 
 	uint  MaxDepth;
 	float LineAA1Width;
+	vec4 StereoParams;
+	vec4 StereoDepth;
 };
 
 #ifdef VERTEX_SHADER
@@ -37,6 +39,8 @@ out SHADER
 	#else
 		flat vec4 c;
 	#endif
+	noperspective vec2 stereo_pos;
+	flat float stereo_eye;
 	float inv_cov; // We use the inverse to make it simpler to interpolate.
 	flat uint interior; // 1 for triangle interior; 0 for edge.
 } VSout;
@@ -100,6 +104,31 @@ void vs_main()
 	// negligible amount. No-op on any non-Mali GPU (the define is 0 there).
 	if (gl_Position.z == gl_Position.w) gl_Position.z *= 0.999999f;
 #endif
+
+	// Apply stereoscopic 3D offset if enabled
+	// Based on Nvidia 3D Vision Automatic Best Practices Guide
+	int stereo_mode = int(StereoParams.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float stereo_z = StereoDepth.z > 0.5f ?
+			(StereoDepth.z > 1.5f ? i_q : float(i_z)) * StereoDepth.x + StereoDepth.y : float(z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
+		gl_Position.x += clamp(eye_sep * min(depth, 1.0f), -0.2f, 0.2f);
+
+		gl_Position.x *= 0.5f;
+		gl_Position.x += eye_sign * 0.5f;
+	}
+
+	VSout.stereo_pos = gl_Position.xy;
+	VSout.stereo_eye = (stereo_mode > 0) ? ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f) : 0.0f;
 
 	texture_coord();
 
@@ -184,6 +213,30 @@ ProcessedVertex load_vertex(uint index)
 	#endif
 
 	vtx.p.w = 1.0f;
+
+	// Apply stereoscopic 3D offset if enabled
+	// Based on Nvidia 3D Vision Automatic Best Practices Guide
+	int stereo_mode = int(StereoParams.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float stereo_z = StereoDepth.z > 0.5f ?
+			(StereoDepth.z > 1.5f ? i_q : float(i_z)) * StereoDepth.x + StereoDepth.y : float(z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
+		vtx.p.x += clamp(eye_sep * min(depth, 1.0f), -0.2f, 0.2f);
+
+		{
+			vtx.p.x *= 0.5f;
+			vtx.p.x += eye_sign * 0.5f;
+		}
+	}
 
 	vec2 uv = vec2(i_uv) - TextureOffset;
 	vec2 st = i_st - TextureOffset;
@@ -481,6 +534,11 @@ void main()
 	VSout.t_float = vtx.t_float;
 	VSout.t_int = vtx.t_int;
 	VSout.c = vtx.c;
+	{
+		int stereo_mode = int(StereoParams.w + 0.5f);
+		VSout.stereo_pos = vtx.p.xy;
+		VSout.stereo_eye = (stereo_mode > 0) ? ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f) : 0.0f;
+	}
 }
 
 #endif // VS_EXPAND

@@ -100,6 +100,8 @@ struct GSMTLMainVSUniform
 	vector_float2 point_size;
 	uint max_depth;
 	float line_aa1_width;
+	vector_float4 stereo_params;
+	vector_float4 stereo_depth;
 };
 
 struct GSMTLMainPSUniform
@@ -141,6 +143,7 @@ struct GSMTLMainPSUniform
 	matrix_float4x4 dither_matrix;
 
 	vector_float4 scale_factor;
+	vector_float4 render_target_scale;
 
 	float line_cov_scale;
 	unsigned int substitute_alpha_keep;
@@ -148,6 +151,14 @@ struct GSMTLMainPSUniform
 	unsigned int dither_phase;
 
 	vector_float4 native_texel_grid;
+	vector_float4 stereo_remap;
+	vector_float4 stereo_clip_params;
+	vector_float4 stereo_scissor_left;
+	vector_float4 stereo_scissor_right;
+	vector_float4 stereo_draw_left;
+	vector_float4 stereo_draw_right;
+	vector_float4 stereo_source;
+	vector_float4 stereo_target;
 };
 
 enum GSMTLAttributes

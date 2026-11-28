@@ -4,12 +4,42 @@
 #pragma once
 
 #include "GS/GSState.h"
+#include "GS/GS.h"
 #include "GS/MultiISA.h"
 #include "GS/Renderers/Common/GSFieldShiftDetector.h"
 #include <memory>
 #include <string>
 
 MULTI_ISA_DEF(class GSSwPrimRenderFunctions;)
+
+static __fi bool IsPackedStereoEnabled()
+{
+	return GSIsHardwareRenderer() && GSConfig.StereoPackedEnable && GSConfig.StereoMode != GSStereoMode::Off;
+}
+
+static __fi GSPackedStereo::Axis GetPackedStereoAxis()
+{
+	return IsPackedStereoEnabled() ? GSPackedStereo::Axis::Horizontal : GSPackedStereo::Axis::None;
+}
+
+static __fi GSVector2 GetStereoScaleVector2()
+{
+	if (!GSIsHardwareRenderer() || GSConfig.StereoMode == GSStereoMode::Off || GSConfig.StereoDisableCorrectSbsFramebufferSize)
+		return GSVector2(1.0f, 1.0f);
+
+	return GSVector2(2.0f, 1.0f);
+}
+
+static __fi GSVector2 GetStereoScaleVector2(float scale)
+{
+	const GSVector2 stereo_scale = GetStereoScaleVector2();
+	return GSVector2(scale * stereo_scale.x, scale * stereo_scale.y);
+}
+
+static __fi GSVector4 GetStereoScaleVector4(float scale) {
+	const GSVector2 stereo_scale = GetStereoScaleVector2();
+	return GSVector4(scale * stereo_scale.x, scale * stereo_scale.y, scale * stereo_scale.x, scale * stereo_scale.y);
+}
 
 class GSRenderer : public GSState
 {
@@ -30,7 +60,10 @@ private:
 	bool Merge(int field);
 	bool BeginPresentFrame(bool frame_skip);
 	void EndPresentFrame();
+public:
+	void PresentFrameTexture(GSTexture* current, const GSVector4i& src_rect, const GSVector4& src_uv, const GSVector4& draw_rect);
 
+private:
 	u64 m_shader_time_start = 0;
 
 	std::string m_snapshot;

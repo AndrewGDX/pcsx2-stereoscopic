@@ -732,6 +732,21 @@ const char* Pcsx2Config::GSOptions::BlendingLevelNames[] = {
 	nullptr};
 
 
+const char* Pcsx2Config::GSOptions::StereoModeNames[(size_t)GSStereoMode::Count + 1] = {
+	"Off",
+	"Half SBS (Side-by-Side)",
+	"Full SBS (Side-by-Side)",
+	"Half TAB (Top-and-Bottom)",
+	"Full TAB (Top-and-Bottom)",
+	nullptr};
+
+
+const char* Pcsx2Config::GSOptions::StereoDominantEyeNames[(size_t)GSStereoDominantEye::Count + 1] = {
+	"No (default)",
+	"Left",
+	"Right",
+	nullptr};
+
 const char* Pcsx2Config::AchievementsOptions::OverlayPositionNames[(size_t)AchievementOverlayPosition::MaxCount + 1] = {
 	"TopLeft",
 	"TopCenter",
@@ -969,6 +984,48 @@ bool Pcsx2Config::GSOptions::OptionsAreEqual(const GSOptions& right) const
 		OpEqu(LsfgFlowScale) &&
 		OpEqu(LsfgTargetRate) &&
 
+
+		OpEqu(StereoPackedEnable) &&
+		OpEqu(StereoPackedIntegerReads) &&
+		OpEqu(StereoPackedEffectDepthFix) &&
+		OpEqu(StereoPackedMonoFullscreen) &&
+		OpEqu(StereoProjectionDepth) &&
+		OpEqu(StereoMode) &&
+		OpEqu(StereoDominantEye) &&
+		OpEqu(StereoSeparation) &&
+		OpEqu(StereoConvergence) &&
+		OpEqu(StereoConvergenceCycleValues) &&
+		OpEqu(StereoUiDepth) &&
+		OpEqu(StereoUiSecondLayerDepth) &&
+		OpEqu(StereoUiDetectMode) &&
+		OpEqu(StereoUiDetectThreshold) &&
+		OpEqu(StereoSwapEyes) &&
+		OpEqu(StereoDisableCorrectSbsFramebufferSize) &&
+		OpEqu(StereoCloseDepthFix) &&
+		OpEqu(StereoSkyFix) &&
+		OpEqu(StereoFixStencilShadows1) &&
+		OpEqu(StereoFixStencilShadows2) &&
+		OpEqu(StereoFixStencilShadows3) &&
+		OpEqu(StereoFixStencilShadows4) &&
+		OpEqu(StereoRequireZVaries) &&
+		OpEqu(StereoStencilRequireZTestGequal) &&
+		OpEqu(StereoRequireRtaCorrection) &&
+		OpEqu(StereoRejectRegionRect) &&
+		OpEqu(StereoRejectFixedQ) &&
+		OpEqu(StereoRejectZTestAlways) &&
+		OpEqu(StereoUiDetectSkyDepth) &&
+		OpEqu(StereoUiDetectFst) &&
+		OpEqu(StereoUiDetectFullscreenDrawArea) &&
+		OpEqu(StereoUiDetectFullscreenSprite) &&
+		OpEqu(StereoUiSecondLayerSelector1) &&
+		OpEqu(StereoUiSecondLayerSelector2) &&
+		OpEqu(StereoUiSecondLayerSelector3) &&
+		OpEqu(StereoUiSecondLayerSelector4) &&
+		OpEqu(StereoUiSecondLayerSelector5) &&
+		OpEqu(StereoRejectTfxDecal) &&
+		OpEqu(StereoSbsRemapMono) &&
+		OpEqu(StereoSbsRemapFix) &&
+		OpEqu(StereoFeedbackLoopFix) &&
 
 		OpEqu(Adapter) &&
 		OpEqu(AndroidGpuProfileOverride) &&
@@ -1267,6 +1324,48 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	SettingsWrapEntry(SWDumpDirectory);
 	if (!SWDumpDirectory.empty() && !Path::IsAbsolute(SWDumpDirectory))
 		SWDumpDirectory = Path::Combine(EmuFolders::DataRoot, SWDumpDirectory);
+
+	SettingsWrapEntry(StereoPackedEnable);
+	SettingsWrapEntry(StereoPackedIntegerReads);
+	SettingsWrapEntry(StereoPackedEffectDepthFix);
+	SettingsWrapEntry(StereoPackedMonoFullscreen);
+	SettingsWrapEntry(StereoProjectionDepth);
+	SettingsWrapEnumEx(StereoMode, "StereoMode", StereoModeNames);
+	SettingsWrapEnumEx(StereoDominantEye, "StereoDominantEye", StereoDominantEyeNames);
+	SettingsWrapEntry(StereoSeparation);
+	SettingsWrapEntry(StereoConvergence);
+	SettingsWrapEntry(StereoConvergenceCycleValues);
+	SettingsWrapEntry(StereoUiDepth);
+	SettingsWrapEntry(StereoUiSecondLayerDepth);
+	SettingsWrapEntry(StereoUiDetectMode);
+	SettingsWrapEntry(StereoUiDetectThreshold);
+	SettingsWrapEntry(StereoSwapEyes);
+	SettingsWrapEntry(StereoDisableCorrectSbsFramebufferSize);
+	SettingsWrapEntry(StereoCloseDepthFix);
+	SettingsWrapEntry(StereoSkyFix);
+	SettingsWrapEntry(StereoFixStencilShadows1);
+	SettingsWrapEntry(StereoFixStencilShadows2);
+	SettingsWrapEntry(StereoFixStencilShadows3);
+	SettingsWrapEntry(StereoFixStencilShadows4);
+	SettingsWrapEntry(StereoRequireZVaries);
+	SettingsWrapEntry(StereoStencilRequireZTestGequal);
+	SettingsWrapEntry(StereoRequireRtaCorrection);
+	SettingsWrapEntry(StereoRejectRegionRect);
+	SettingsWrapEntry(StereoRejectFixedQ);
+	SettingsWrapEntry(StereoRejectZTestAlways);
+	SettingsWrapEntry(StereoUiDetectSkyDepth);
+	SettingsWrapEntry(StereoUiDetectFst);
+	SettingsWrapEntry(StereoUiDetectFullscreenDrawArea);
+	SettingsWrapEntry(StereoUiDetectFullscreenSprite);
+	SettingsWrapEntry(StereoUiSecondLayerSelector1);
+	SettingsWrapEntry(StereoUiSecondLayerSelector2);
+	SettingsWrapEntry(StereoUiSecondLayerSelector3);
+	SettingsWrapEntry(StereoUiSecondLayerSelector4);
+	SettingsWrapEntry(StereoUiSecondLayerSelector5);
+	SettingsWrapEntry(StereoRejectTfxDecal);
+	SettingsWrapEntry(StereoSbsRemapMono);
+	SettingsWrapEntry(StereoSbsRemapFix);
+	SettingsWrapEntry(StereoFeedbackLoopFix);
 
 	// Sanity check: don't dump a bunch of crap in the current working directory.
 	if (DumpGSData && (HWDumpDirectory.empty() || SWDumpDirectory.empty()))

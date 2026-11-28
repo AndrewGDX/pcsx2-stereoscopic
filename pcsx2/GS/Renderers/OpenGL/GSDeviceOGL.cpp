@@ -2150,13 +2150,36 @@ bool GSDeviceOGL::SetGPUPipelineStatisticsEnabled(bool enabled)
 
 void GSDeviceOGL::DrawPrimitive()
 {
+	DrawPrimitive(1);
+}
+
+void GSDeviceOGL::DrawPrimitive(u32 instance_count)
+{
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	if (instance_count > 1)
+		glDrawArraysInstanced(m_draw_topology, m_vertex.start, m_vertex.count, instance_count);
+	else
 	glDrawArrays(m_draw_topology, m_vertex.start, m_vertex.count);
 }
 
 void GSDeviceOGL::DrawIndexedPrimitive()
 {
-	DrawIndexedPrimitive(0, m_index.count);
+	DrawIndexedPrimitive(1);
+}
+
+void GSDeviceOGL::DrawIndexedPrimitive(u32 instance_count)
+{
+	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	if (instance_count > 1)
+	{
+		glDrawElementsInstancedBaseVertex(m_draw_topology, static_cast<u32>(m_index.count), GL_UNSIGNED_SHORT,
+			reinterpret_cast<void*>(static_cast<u32>(m_index.start) * sizeof(u16)), instance_count, static_cast<GLint>(m_vertex.start));
+	}
+	else
+	{
+		glDrawElementsBaseVertex(m_draw_topology, static_cast<u32>(m_index.count), GL_UNSIGNED_SHORT,
+			reinterpret_cast<void*>(static_cast<u32>(m_index.start) * sizeof(u16)), static_cast<GLint>(m_vertex.start));
+	}
 }
 
 // Every index of the draw is in [0, vertex_count), relative to base_vertex. Passing that range keeps
@@ -2171,25 +2194,41 @@ static void DrawElementsInRange(GLenum mode, u32 vertex_count, GLsizei count, co
 
 void GSDeviceOGL::DrawIndexedPrimitive(int offset, int count)
 {
+	DrawIndexedPrimitive(offset, count, 1);
+}
+
+void GSDeviceOGL::DrawIndexedPrimitive(int offset, int count, u32 instance_count)
+{
+	//ASSERT(offset + count <= (int)m_index.count);
+
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	if (instance_count > 1)
+	{
+		glDrawElementsInstancedBaseVertex(m_draw_topology, count, GL_UNSIGNED_SHORT,
+			reinterpret_cast<void*>((static_cast<u32>(m_index.start) + static_cast<u32>(offset)) * sizeof(u16)),
+			instance_count, static_cast<GLint>(m_vertex.start));
+	}
+	else
+	{
 	DrawElementsInRange(m_draw_topology, m_vertex.count, count,
 		reinterpret_cast<void*>((static_cast<u32>(m_index.start) + static_cast<u32>(offset)) * sizeof(u16)),
 		static_cast<GLint>(m_vertex.start));
 }
+}
 
-void GSDeviceOGL::DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion)
+void GSDeviceOGL::DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion, u32 instance_count)
 {
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
 	if (vs_indexing)
 	{
 		VSSetPushConstants(m_vertex.start, m_index.start + offset);
-		glDrawArrays(m_draw_topology, 0, count * vs_indexing_expansion);
+		glDrawArraysInstanced(m_draw_topology, 0, count * vs_indexing_expansion, instance_count);
 	}
 	else
 	{
 		VSSetPushConstants(m_vertex.start);
-		glDrawElementsBaseVertex(m_draw_topology, count, GL_UNSIGNED_SHORT,
-			reinterpret_cast<void*>((static_cast<u32>(m_index.start) + static_cast<u32>(offset)) * sizeof(u16)), 0);
+		glDrawElementsInstancedBaseVertex(m_draw_topology, count, GL_UNSIGNED_SHORT,
+			reinterpret_cast<void*>((static_cast<u32>(m_index.start) + static_cast<u32>(offset)) * sizeof(u16)), instance_count, 0);
 	}
 }
 
@@ -2199,11 +2238,11 @@ void GSDeviceOGL::Draw(const GSHWDrawConfig& config, int offset, int count)
 	{
 		const bool vs_indexing = config.vs.UseVSExpandIndexBuffer();
 		const u32 vs_indexing_expansion = GetExpansionFactor(config.vs.expand);
-		DrawIndexedPrimitiveVSExpand(offset, count, vs_indexing, vs_indexing_expansion);
+		DrawIndexedPrimitiveVSExpand(offset, count, vs_indexing, vs_indexing_expansion, config.instance_count);
 	}
 	else
 	{
-		DrawIndexedPrimitive(offset, count);
+		DrawIndexedPrimitive(offset, count, config.instance_count);
 	}
 }
 
@@ -3162,7 +3201,10 @@ void GSDeviceOGL::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex,
 	{
 		// 2nd output is enabled and selected. Copy it to destination so we can blend it with 1st output
 		// Note: value outside of dRect must contains the background color (c)
-		StretchRect(sTex[1], sRect[1], dTex, PMODE.SLBG ? dRect[2] : dRect[1], ShaderConvert::COPY, filter);
+		DrawMergeRect(sTex[1], sRect[1], dTex, PMODE.SLBG ? dRect[2] : dRect[1], filter,
+			[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+				StretchRect(sTex[1], src_rect, dTex, dst_rect, ShaderConvert::COPY, filter);
+			});
 		if (top_band[1].enabled)
 			StretchRect(sTex[1], top_band[1].src, dTex, top_band[1].dst, ShaderConvert::COPY, filter);
 	}
@@ -3177,7 +3219,10 @@ void GSDeviceOGL::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex,
 
 	// Save 2nd output
 	if (feedback_write_2)
-		StretchRect(dTex, full_r, sTex[2], dRect[2], ShaderConvert::YUV, filter);
+		DrawMergeRect(dTex, full_r, sTex[2], dRect[2], filter,
+			[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+				StretchRect(dTex, src_rect, sTex[2], dst_rect, ShaderConvert::YUV, filter);
+			});
 
 	// Restore background color to process the normal merge
 	if (feedback_write_2_but_blend_bg)
@@ -3194,21 +3239,30 @@ void GSDeviceOGL::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex,
 			// Blend with a constant alpha
 			m_merge_obj.ps[1].Bind();
 			m_merge_obj.ps[1].Uniform4fv(0, GSVector4::unorm8(c).v);
-			DoStretchRect(sTex[0], sRect[0], dTex, dRect[0], m_merge_obj.ps[1], true, OMColorMaskSelector(), filter);
+			DrawMergeRect(sTex[0], sRect[0], dTex, dRect[0], filter,
+				[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+					DoStretchRect(sTex[0], src_rect, dTex, dst_rect, m_merge_obj.ps[1], true, OMColorMaskSelector(), filter);
+				});
 			if (top_band[0].enabled)
 				DoStretchRect(sTex[0], top_band[0].src, dTex, top_band[0].dst, m_merge_obj.ps[1], true, OMColorMaskSelector(), filter);
 		}
 		else
 		{
 			// Blend with 2 * input alpha
-			DoStretchRect(sTex[0], sRect[0], dTex, dRect[0], m_merge_obj.ps[0], true, OMColorMaskSelector(), filter);
+			DrawMergeRect(sTex[0], sRect[0], dTex, dRect[0], filter,
+				[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+					DoStretchRect(sTex[0], src_rect, dTex, dst_rect, m_merge_obj.ps[0], true, OMColorMaskSelector(), filter);
+				});
 			if (top_band[0].enabled)
 				DoStretchRect(sTex[0], top_band[0].src, dTex, top_band[0].dst, m_merge_obj.ps[0], true, OMColorMaskSelector(), filter);
 		}
 	}
 
 	if (feedback_write_1)
-		StretchRect(dTex, full_r, sTex[2], dRect[2], ShaderConvert::YUV, filter);
+		DrawMergeRect(dTex, full_r, sTex[2], dRect[2], filter,
+			[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+				StretchRect(dTex, src_rect, sTex[2], dst_rect, ShaderConvert::YUV, filter);
+			});
 }
 
 void GSDeviceOGL::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect, ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb)
@@ -4293,7 +4347,7 @@ void GSDeviceOGL::DoRenderHW(GSHWDrawConfig& config)
 	}
 	if (config.topology == GSHWDrawConfig::Topology::Line)
 	{
-		const float line_width = config.line_expand ? config.cb_ps.ScaleFactor.z : 1.0f;
+		const float line_width = config.line_expand ? (1.0f / config.cb_ps.ScaleFactor.w) : 1.0f;
 		if (GLState::line_width != line_width)
 		{
 			GLState::line_width = line_width;

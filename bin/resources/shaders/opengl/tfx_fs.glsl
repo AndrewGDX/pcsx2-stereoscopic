@@ -104,10 +104,12 @@ layout(std140, binding = 0) uniform cb21
 
 	mat4 DitherMatrix;
 
-	float ScaledScaleFactor;
-	float RcpScaleFactor;
+	vec2 ScaledScaleFactor;
+	vec2 RcpScaleFactor;
 	float RtScaleFactor; // the render target's scale; ScaledScaleFactor is the texture's
 	float _pad1_cb1;
+	float _pad2_cb1;
+	float _pad3_cb1;
 
 	float LineCovScale;
 	uint SubstituteAlphaKeep;
@@ -115,6 +117,14 @@ layout(std140, binding = 0) uniform cb21
 	uint DitherPhase;
 
 	vec4 NativeTexelGrid;
+	vec4 StereoRemap;
+	vec4 StereoClipParams;
+	vec4 StereoScissorLeft;
+	vec4 StereoScissorRight;
+	vec4 StereoDrawLeft;
+	vec4 StereoDrawRight;
+	vec4 StereoSource;
+	vec4 StereoTarget;
 };
 
 in SHADER
@@ -127,6 +137,8 @@ in SHADER
 	#else
 		flat vec4 c;
 	#endif
+	noperspective vec2 stereo_pos;
+	flat float stereo_eye;
 
 	float inv_cov; // We use the inverse to make it simpler to interpolate.
 	flat uint interior; // 1 for triangle interior; 0 for edge;
@@ -236,6 +248,65 @@ float sample_from_depth()
 }
 
 #if NEEDS_TEX
+
+// All packed shader reads use explicit eye-local or screen coordinates.
+float packed_eye()
+{
+    return (PSin.stereo_eye > 0.0 ? 1.0 : 0.0);
+}
+
+vec2 packed_origin(vec4 image, bool source)
+{
+    // Mono remapping selects the source eye only; screen coordinates still belong to the destination eye. (AI-assisted)
+    float eye = (source && StereoRemap.x > 0.5 && StereoRemap.z >= 0.0) ? StereoRemap.z : packed_eye();
+    return vec2(eye * image.x * 0.5, 0.0);
+}
+
+ivec2 packed_texel(ivec2 p, bool screen_position)
+{
+    uint flags = uint(StereoSource.w);
+    if (StereoSource.z < 0.5 || (flags & (screen_position ? 8u : 2u)) == 0u)
+        return p;
+    vec2 origin = packed_origin(StereoSource, true);
+    vec2 extent = StereoSource.xy * (vec2(0.5, 1.0));
+    vec2 local = vec2(p);
+    if (screen_position)
+        local -= packed_origin(StereoTarget, false);
+    vec2 physical = local + origin;
+    if ((flags & 4u) != 0u)
+        physical = clamp(physical, origin, max(origin, origin + extent - vec2(1.0, 1.0)));
+    return ivec2(physical);
+}
+
+vec2 packed_clamp_uv(vec2 uv)
+{
+    if (StereoSource.z > 0.5 && (uint(StereoSource.w) & 4u) != 0u)
+    {
+        vec2 extent = vec2(0.5, 1.0);
+        vec2 origin = packed_origin(StereoSource, true) / StereoSource.xy;
+        vec2 half_texel = vec2(0.5, 0.5) / StereoSource.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
+}
+
+vec2 packed_uv(vec2 uv)
+{
+    uint flags = uint(StereoSource.w);
+    if (StereoSource.z < 0.5 || (flags & 1u) == 0u)
+        return uv;
+    if ((flags & 16u) != 0u) uv.x = fract(uv.x);
+    if ((flags & 32u) != 0u) uv.y = fract(uv.y);
+    vec2 extent = vec2(0.5, 1.0);
+    vec2 origin = packed_origin(StereoSource, true) / StereoSource.xy;
+    uv = uv * extent + origin;
+    if ((flags & 4u) != 0u)
+    {
+        vec2 half_texel = vec2(0.5, 0.5) / StereoSource.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
+}
 
 #if (PS_AUTOMATIC_LOD != 1) && (PS_MANUAL_LOD == 1)
 float manual_lod(float uv_w)
@@ -372,7 +443,7 @@ vec4 sample_c_af(vec2 uv, float uv_w)
 		for (float i = 0.0f; i < aniso_ratio; i += 1.0f)
 		{
 			vec2 d = -aniso_line + (0.5f + i) * segment;	
-			vec2 uv_sample = uv + d;
+			vec2 uv_sample = packed_clamp_uv(uv + d);
 			vec4 sample_colour = textureLod(TextureSampler, uv_sample, lod);
 			num += sample_colour;
 		}
@@ -388,7 +459,7 @@ vec4 sample_c(vec2 uv)
 #if PS_TEX_IS_FB == 1
 	return sample_from_rt();
 #elif PS_REGION_RECT
-	return texelFetch(TextureSampler, ivec2(uv), 0);
+	return texelFetch(TextureSampler, packed_texel(ivec2(uv), false), 0);
 #else
 
 #if !PS_ADJS && !PS_ADJT
@@ -405,6 +476,19 @@ vec4 sample_c(vec2 uv)
 		uv.y = uv.y * STScale.y;
 	#endif
 #endif
+
+	if (StereoSource.z > 0.5)
+		uv = packed_uv(uv);
+	else
+	{
+	bool use_forced_eye = (StereoRemap.z >= 0.0f);
+	if (StereoRemap.x > 0.5f && (use_forced_eye || PSin.stereo_eye != 0.0f))
+	{
+		float eye_index = use_forced_eye ? StereoRemap.z : (PSin.stereo_eye > 0.0f ? 1.0f : 0.0f);
+		uv.x = uv.x * 0.5f + eye_index * 0.5f;
+		}
+
+	}
 
 #if PS_ANISOTROPIC_FILTERING > 1
 	return sample_c_af(uv, PSin.t_float.w);
@@ -568,7 +652,7 @@ uint fetch_raw_depth()
 #if PS_TEX_IS_FB == 1
 	return uint(sample_from_rt().r * multiplier);
 #else
-	return uint(texelFetch(TextureSampler, ivec2(gl_FragCoord.xy + ChannelShuffleOffset), 0).r * multiplier);
+	return uint(texelFetch(TextureSampler, packed_texel(ivec2(gl_FragCoord.xy + ChannelShuffleOffset), true), 0).r * multiplier);
 #endif
 }
 
@@ -577,7 +661,7 @@ vec4 fetch_raw_color()
 #if PS_TEX_IS_FB == 1
 	return sample_from_rt();
 #else
-	return texelFetch(TextureSampler, ivec2(gl_FragCoord.xy + ChannelShuffleOffset), 0);
+	return texelFetch(TextureSampler, packed_texel(ivec2(gl_FragCoord.xy + ChannelShuffleOffset), true), 0);
 #endif
 }
 
@@ -586,7 +670,7 @@ vec4 fetch_c(ivec2 uv)
 #if PS_TEX_IS_FB == 1
 	return sample_from_rt();
 #else
-	return texelFetch(TextureSampler, ivec2(uv), 0);
+	return texelFetch(TextureSampler, packed_texel(ivec2(uv), false), 0);
 #endif
 }
 
@@ -630,7 +714,7 @@ ivec2 clamp_wrap_uv_depth(ivec2 uv)
 
 vec4 sample_depth(vec2 st)
 {
-	vec2 uv_f = vec2(clamp_wrap_uv_depth(ivec2(st))) * vec2(ScaledScaleFactor);
+	vec2 uv_f = vec2(clamp_wrap_uv_depth(ivec2(st))) * ScaledScaleFactor;
 
 	#if PS_REGION_RECT == 1
 		uv_f = clamp(uv_f + STRange.xy, STRange.xy, STRange.zw);
@@ -1297,6 +1381,27 @@ float As = As_rgba.a;
 
 void ps_main()
 {
+	if (PSin.stereo_eye != 0.0f)
+	{
+		if (StereoClipParams.x > 0.5f)
+		{
+			vec2 frag = gl_FragCoord.xy;
+			vec4 sc = (PSin.stereo_eye > 0.0f) ? StereoScissorRight : StereoScissorLeft;
+			vec4 da = (PSin.stereo_eye > 0.0f) ? StereoDrawRight : StereoDrawLeft;
+			if (StereoClipParams.y > 0.5f && (frag.x < sc.x || frag.y < sc.y || frag.x >= sc.z || frag.y >= sc.w))
+				discard;
+			if (StereoClipParams.z > 0.5f && (frag.x < da.x || frag.y < da.y || frag.x >= da.z || frag.y >= da.w))
+				discard;
+		}
+		else
+		{
+			{
+				if ((PSin.stereo_eye < 0.0f && PSin.stereo_pos.x > 0.0f) ||
+					(PSin.stereo_eye > 0.0f && PSin.stereo_pos.x < 0.0f))
+					discard;
+			}
+		}
+	}
 	float input_z = gl_FragCoord.z;
 
 	// Must floor before depth testing.

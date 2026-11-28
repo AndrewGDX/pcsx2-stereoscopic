@@ -157,6 +157,8 @@ struct MainVSOut
 	float4 p [[position]];
 	float4 t;
 	float4 ti;
+	float2 stereo_pos [[center_no_perspective]];
+	float stereo_eye [[flat]];
 	float4 c [[function_constant(IIP)]];
 	float4 fc [[flat, function_constant(NOT_IIP)]];
 	float inv_cov [[function_constant(VS_COVERAGE)]];
@@ -169,6 +171,8 @@ struct MainPSIn
 	float4 p [[position]];
 	float4 t;
 	float4 ti;
+	float2 stereo_pos [[center_no_perspective]];
+	float stereo_eye [[flat]];
 	float4 c [[function_constant(IIP)]];
 	float4 fc [[flat, function_constant(NOT_IIP)]];
 	float inv_cov [[function_constant(PS_COVERAGE)]];
@@ -230,7 +234,7 @@ static void texture_coord(thread const MainVSIn& v, thread MainVSOut& out, const
 	}
 }
 
-static MainVSOut vs_main_run(thread const MainVSIn& v, constant GSMTLMainVSUniform& cb)
+static MainVSOut vs_main_run(thread const MainVSIn& v, constant GSMTLMainVSUniform& cb, uint instance_id)
 {
 	constexpr float exp_min32 = 0x1p-32;
 	MainVSOut out;
@@ -240,6 +244,32 @@ static MainVSOut vs_main_run(thread const MainVSIn& v, constant GSMTLMainVSUnifo
 	out.p.xy = out.p.xy * float2(cb.vertex_scale.x, -cb.vertex_scale.y) - float2(cb.vertex_offset.x, -cb.vertex_offset.y);
 	out.p.w = 1;
 	out.p.z = float(z) * exp_min32;
+
+	// Apply stereoscopic 3D offset if enabled
+	// Based on Nvidia 3D Vision Automatic Best Practices Guide
+	int stereo_mode = int(cb.stereo_params.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((instance_id & 1u) != 0u ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(cb.stereo_params.x) * eye_scale * eye_sign;
+
+		const float stereo_z = cb.stereo_depth.z > 0.5f ?
+			(cb.stereo_depth.z > 1.5f ? v.q : float(v.z)) * cb.stereo_depth.x + cb.stereo_depth.y : float(z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - cb.stereo_params.z * 0.0005f) * cb.stereo_params.y;
+		out.p.x += clamp(eye_sep * min(depth, 1.0f), -0.2f, 0.2f);
+
+		out.p.x *= 0.5f;
+		out.p.x += eye_sign * 0.5f;
+	}
+
+	out.stereo_pos = out.p.xy;
+	out.stereo_eye = (stereo_mode > 0) ? ((instance_id & 1u) != 0u ? 1.0f : -1.0f) : 0.0f;
 
 	texture_coord(v, out, cb);
 
@@ -264,9 +294,11 @@ static MainVSOut vs_main_run(thread const MainVSIn& v, constant GSMTLMainVSUnifo
 	return out;
 }
 
-vertex MainVSOut vs_main(MainVSIn v [[stage_in]], constant GSMTLMainVSUniform& cb [[buffer(GSMTLBufferIndexHWUniforms)]])
+vertex MainVSOut vs_main(MainVSIn v [[stage_in]],
+	constant GSMTLMainVSUniform& cb [[buffer(GSMTLBufferIndexHWUniforms)]],
+	uint instance_id [[instance_id]])
 {
-	return vs_main_run(v, cb);
+	return vs_main_run(v, cb, instance_id);
 }
 
 static MainVSIn load_vertex(GSMTLMainVertex base)
@@ -399,15 +431,16 @@ vertex MainVSOut vs_main_expand(
 	uint vid [[vertex_id]],
 	device const GSMTLMainVertex* vertices [[buffer(GSMTLBufferIndexHWVertices)]],
 	constant GSMTLMainVSUniform& cb [[buffer(GSMTLBufferIndexHWUniforms)]],
+	uint instance_id [[instance_id]],
 	device const ushort* indices [[buffer(GSMTLBufferIndexHWIndices), function_constant(VS_NEEDS_INDEX_BUFFER)]])
 {
 	switch (VS_EXPAND_TYPE)
 	{
 		case VSExpand::None:
-			return vs_main_run(load_vertex(vertices[vid]), cb);
+			return vs_main_run(load_vertex(vertices[vid]), cb, instance_id);
 		case VSExpand::Point:
 		{
-			MainVSOut point = vs_main_run(load_vertex(vertices[vid >> 2]), cb);
+			MainVSOut point = vs_main_run(load_vertex(vertices[vid >> 2]), cb, instance_id);
 			if (vid & 1)
 				point.p.x += cb.point_size.x;
 			if (vid & 2)
@@ -421,8 +454,8 @@ vertex MainVSOut vs_main_expand(
 			bool is_bottom = vid & 2;
 			bool is_right = vid & 1;
 			uint vid_other = is_bottom ? vid_base - 1 : vid_base + 1;
-			MainVSOut point = vs_main_run(load_vertex(vertices[vid_base]), cb);
-			MainVSOut other = vs_main_run(load_vertex(vertices[vid_other]), cb);
+			MainVSOut point = vs_main_run(load_vertex(vertices[vid_base]), cb, instance_id);
+			MainVSOut other = vs_main_run(load_vertex(vertices[vid_other]), cb, instance_id);
 
 			// Use bottom minus top for delta regardless of which vertex we are expanding.
 			float2 line_delta = is_bottom ? point.p.xy - other.p.xy : other.p.xy - point.p.xy;
@@ -454,8 +487,8 @@ vertex MainVSOut vs_main_expand(
 			uint vid_lt = vid_base & ~1;
 			uint vid_rb = vid_base | 1;
 
-			MainVSOut lt = vs_main_run(load_vertex(vertices[vid_lt]), cb);
-			MainVSOut rb = vs_main_run(load_vertex(vertices[vid_rb]), cb);
+			MainVSOut lt = vs_main_run(load_vertex(vertices[vid_lt]), cb, instance_id);
+			MainVSOut rb = vs_main_run(load_vertex(vertices[vid_rb]), cb, instance_id);
 			MainVSOut out = rb;
 
 			if (!is_right)
@@ -493,7 +526,7 @@ vertex MainVSOut vs_main_expand(
 			MainVSOut out;
 			if (interior)
 			{
-				out = vs_main_run(load_vertex(vertices[indices[3 * prim_id + prim_offset]]), cb);
+				out = vs_main_run(load_vertex(vertices[indices[3 * prim_id + prim_offset]]), cb, instance_id);
 				out.inv_cov = 0.f;
 				out.interior = 1;
 			}
@@ -511,9 +544,9 @@ vertex MainVSOut vs_main_expand(
 				bool is_bottom = (2 <= edge_offset) && (edge_offset <= 4);
 				bool is_outside = edge_offset & 1;
 
-				out                = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_bottom ? i1 : i0)]]), cb);
-				MainVSOut other    = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_bottom ? i0 : i1)]]), cb);
-				MainVSOut opposite = vs_main_run(load_vertex(vertices[indices[3 * prim_id + i2]]), cb);
+				out                = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_bottom ? i1 : i0)]]), cb, instance_id);
+				MainVSOut other    = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_bottom ? i0 : i1)]]), cb, instance_id);
+				MainVSOut opposite = vs_main_run(load_vertex(vertices[indices[3 * prim_id + i2]]), cb, instance_id);
 
 				float2x2 pos_deltas = get_xy_deltas_unscaled(out, other, opposite, cb);
 
@@ -539,9 +572,9 @@ vertex MainVSOut vs_main_expand(
 				bool is_far_corner = cap_offset == 2 || cap_offset == 5;
 				bool is_first_tri = cap_offset < 3;
 
-				out                = vs_main_run(load_vertex(vertices[indices[3 * prim_id + i0]]), cb);
-				MainVSOut other    = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_first_tri ? i1 : i2)]]), cb);
-				MainVSOut opposite = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_first_tri ? i2 : i1)]]), cb);
+				out                = vs_main_run(load_vertex(vertices[indices[3 * prim_id + i0]]), cb, instance_id);
+				MainVSOut other    = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_first_tri ? i1 : i2)]]), cb, instance_id);
+				MainVSOut opposite = vs_main_run(load_vertex(vertices[indices[3 * prim_id + (is_first_tri ? i2 : i1)]]), cb, instance_id);
 
 				float2x2 pos_deltas = get_xy_deltas_unscaled(out, other, opposite, cb);
 
@@ -627,12 +660,86 @@ struct PSMain
 			return tex.sample(args...);
 	}
 
+
+// All packed shader reads use explicit eye-local or screen coordinates.
+float packed_eye()
+{
+    return (in.stereo_eye > 0.0 ? 1.0 : 0.0);
+}
+
+float2 packed_origin(float4 image, bool source)
+{
+    // Mono remapping selects the source eye only; screen coordinates still belong to the destination eye. (AI-assisted)
+    float eye = (source && cb.stereo_remap.x > 0.5 && cb.stereo_remap.z >= 0.0) ? cb.stereo_remap.z : packed_eye();
+    return float2(eye * image.x * 0.5, 0.0);
+}
+
+int2 packed_texel(int2 p, bool screen_position)
+{
+    uint flags = uint(cb.stereo_source.w);
+    if (cb.stereo_source.z < 0.5 || (flags & (screen_position ? 8u : 2u)) == 0u)
+        return p;
+    float2 origin = packed_origin(cb.stereo_source, true);
+    float2 extent = cb.stereo_source.xy * (float2(0.5, 1.0));
+    float2 local = float2(p);
+    if (screen_position)
+        local -= packed_origin(cb.stereo_target, false);
+    float2 physical = local + origin;
+    if ((flags & 4u) != 0u)
+        physical = clamp(physical, origin, max(origin, origin + extent - float2(1.0, 1.0)));
+    return int2(physical);
+}
+
+float2 packed_clamp_uv(float2 uv)
+{
+    if (cb.stereo_source.z > 0.5 && (uint(cb.stereo_source.w) & 4u) != 0u)
+    {
+        float2 extent = float2(0.5, 1.0);
+        float2 origin = packed_origin(cb.stereo_source, true) / cb.stereo_source.xy;
+        float2 half_texel = float2(0.5, 0.5) / cb.stereo_source.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
+}
+
+float2 packed_uv(float2 uv)
+{
+    uint flags = uint(cb.stereo_source.w);
+    if (cb.stereo_source.z < 0.5 || (flags & 1u) == 0u)
+        return uv;
+    if ((flags & 16u) != 0u) uv.x = fract(uv.x);
+    if ((flags & 32u) != 0u) uv.y = fract(uv.y);
+    float2 extent = float2(0.5, 1.0);
+    float2 origin = packed_origin(cb.stereo_source, true) / cb.stereo_source.xy;
+    uv = uv * extent + origin;
+    if ((flags & 4u) != 0u)
+    {
+        float2 half_texel = float2(0.5, 0.5) / cb.stereo_source.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
+}
+
 	float4 read_tex(uint2 pos, uint lod = 0)
 	{
+		pos = uint2(packed_texel(int2(pos), false));
 		if (PS_TEX_IS_DEPTH)
 			return float4(tex_depth.read(pos, lod));
 		else
 			return tex.read(pos, lod);
+	}
+
+	float2 stereo_remap_uv(float2 uv)
+	{
+		if (cb.stereo_source.z > 0.5f)
+			return packed_uv(uv);
+		const bool use_forced_eye = (cb.stereo_remap.z >= 0.0f);
+		if (cb.stereo_remap.x > 0.5f && (use_forced_eye || in.stereo_eye != 0.0f))
+		{
+			float eye_index = use_forced_eye ? cb.stereo_remap.z : (in.stereo_eye > 0.0f ? 1.0f : 0.0f);
+			uv.x = uv.x * 0.5f + eye_index * 0.5f;
+		}
+		return uv;
 	}
 
 	uint2 get_tex_dims()
@@ -771,7 +878,7 @@ struct PSMain
 			for (int i = 0; i < aniso_ratio; i++)
 			{
 				float2 d = -aniso_line + (0.5f + i) * segment;
-				float2 uv_sample = uv + d;
+				float2 uv_sample = packed_clamp_uv(uv + d);
 				float4 sample_colour = sample_tex(tex_sampler, uv_sample, level(lod));
 				num += sample_colour;
 			}
@@ -803,6 +910,8 @@ struct PSMain
 			else
 				uv.y = uv.y * cb.st_scale.y;
 		}
+
+		uv = stereo_remap_uv(uv);
 
 		if (PS_SW_ANISO > 1)
 			return sample_c_af(uv, in.t.w);
@@ -959,7 +1068,7 @@ struct PSMain
 
 	uint fetch_raw_depth()
 	{
-		return tex_depth.read(ushort2(in.p.xy + cb.channel_shuffle_offset)) * 0x1p32f;
+		return tex_depth.read(uint2(packed_texel(int2(in.p.xy + cb.channel_shuffle_offset), true))) * 0x1p32f;
 	}
 
 	float4 fetch_raw_color()
@@ -967,11 +1076,12 @@ struct PSMain
 		if (PS_TEX_IS_FB)
 			return current_color;
 		else
-			return tex.read(ushort2(in.p.xy + cb.channel_shuffle_offset));
+			return tex.read(uint2(packed_texel(int2(in.p.xy + cb.channel_shuffle_offset), true)));
 	}
 
 	float4 fetch_c(ushort2 uv)
 	{
+		uv = ushort2(packed_texel(int2(uv), false));
 		if (PS_TEX_IS_FB)
 			return current_color;
 		else if (PS_TEX_IS_DEPTH)
@@ -1014,7 +1124,7 @@ struct PSMain
 
 	float4 sample_depth(float2 st)
 	{
-		float2 uv_f = float2(clamp_wrap_uv_depth(ushort2(st))) * float2(cb.scale_factor.x);
+		float2 uv_f = float2(clamp_wrap_uv_depth(ushort2(st))) * cb.scale_factor.xy;
 
 		if (PS_REGION_RECT)
 			uv_f = clamp(uv_f + cb.st_range.xy, cb.st_range.xy, cb.st_range.zw);
@@ -1377,14 +1487,14 @@ struct PSMain
 			// The dither matrix indexes by NATIVE pixel, so reduce the device pixel to the one
 			// that owns it on both axes -- same fix and same reasoning as the SCANMSK test below:
 			// floor before dividing, because in.p.xy is coord + 0.5, and a true divide by S
-			// (cb.scale_factor.z, the RENDER TARGET's scale: the texture's, in scale_factor.x, is 1
+			// (cb.render_target_scale.x, the RENDER TARGET's scale: the texture's, in scale_factor.x, is 1
 			// for a texture read from GS memory) rather than a reciprocal multiply, which can land a hair under an integer
 			// where the divide is exact.
 			// dither_phase then rotates the matrix under that index. At a fractional S some native
 			// pixels own one more device pixel than their neighbours, so their matrix entry covers
 			// more of the screen than the others; the phase decides which entries those are, and
 			// the CPU picks the quietest. It is zero at every whole S, where no cell is wider.
-			float dither_scale = cb.scale_factor.z;
+			float dither_scale = cb.render_target_scale.x;
 			fpos = ushort2(floor(in.p.xy) / dither_scale)
 			     + ushort2(cb.dither_phase & 3u, (cb.dither_phase >> 2) & 3u);
 		}
@@ -1581,6 +1691,27 @@ struct PSMain
 	MainResult ps_main()
 	{
 		MainResult out = {};
+		if (in.stereo_eye != 0.0f)
+		{
+			if (cb.stereo_clip_params.x > 0.5f)
+			{
+				float2 frag = in.p.xy;
+				float4 sc = (in.stereo_eye > 0.0f) ? cb.stereo_scissor_right : cb.stereo_scissor_left;
+				float4 da = (in.stereo_eye > 0.0f) ? cb.stereo_draw_right : cb.stereo_draw_left;
+				if (cb.stereo_clip_params.y > 0.5f && (frag.x < sc.x || frag.y < sc.y || frag.x >= sc.z || frag.y >= sc.w))
+					discard_fragment();
+				if (cb.stereo_clip_params.z > 0.5f && (frag.x < da.x || frag.y < da.y || frag.x >= da.z || frag.y >= da.w))
+					discard_fragment();
+			}
+			else
+			{
+				{
+					if (in.stereo_eye < 0.0f && in.stereo_pos.x > 0.0f || in.stereo_eye > 0.0f && in.stereo_pos.x < 0.0f)
+						discard_fragment();
+				}
+			}
+		}
+
 		float input_z = in.p.z;
 		if (BROKEN_SHADER_DEPTH)
 			input_z -= 0x1p-32;
@@ -1601,10 +1732,10 @@ struct PSMain
 			// floor(row / S) -- before the parity test. Two traps, both silent: in.p.y is row + 0.5,
 			// and at a fractional scale that half puts some rows in the line above their owner; and
 			// a multiply by the reciprocal can land a hair under an integer where row / S is exactly
-			// integral. S is scale_factor.z, the render target's scale: scale_factor.x is the
+			// integral. S is render_target_scale.x, the render target's scale: scale_factor.x is the
 			// texture's, which is 1 for a texture read from GS memory.
 			// (The dither path above uses the same floor-then-divide fix.)
-			float scanmsk_scale = cb.scale_factor.z;
+			float scanmsk_scale = cb.render_target_scale.x;
 			if ((uint(floor(in.p.y) / scanmsk_scale) & 1) == (PS_SCANMSK & 1))
 				discard();
 		}

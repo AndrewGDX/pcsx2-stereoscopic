@@ -363,6 +363,25 @@ enum class GSPostBilinearMode : u8
 	BilinearSharp,
 };
 
+enum class GSStereoMode : u8
+{
+	Off,
+	HalfSideBySide,
+	FullSideBySide,
+	HalfTopAndBottom,
+	FullTopAndBottom,
+	Count
+};
+
+
+enum class GSStereoDominantEye : u8
+{
+	None,
+	Left,
+	Right,
+	Count
+};
+
 // Ordering was done to keep compatibility with older ini file.
 enum class BiFiltering : u8
 {
@@ -867,6 +886,8 @@ struct Pcsx2Config
 		static const char* FMVAspectRatioSwitchNames[];
 		static const char* DisplayRotationNames[];
 		static const char* BlendingLevelNames[];
+		static const char* StereoModeNames[];
+		static const char* StereoDominantEyeNames[];
 
 		static const char* GetRendererName(GSRendererType type);
 
@@ -1160,6 +1181,49 @@ struct Pcsx2Config
 		u8 ShadeBoost_Saturation = DEFAULT_SHADEBOOST_SATURATION;
 		u8 ShadeBoost_Gamma = DEFAULT_SHADEBOOST_GAMMA;
 		u8 PNGCompressionLevel = 1;
+
+		GSStereoMode StereoMode = GSStereoMode::HalfSideBySide;
+		// Experimental packed-atlas renderer. All controls can be overridden per game.
+		bool StereoPackedEnable = true;
+		bool StereoPackedIntegerReads = true;
+		bool StereoPackedEffectDepthFix = false;
+		bool StereoPackedMonoFullscreen = true;
+		bool StereoProjectionDepth = false;
+		GSStereoDominantEye StereoDominantEye = GSStereoDominantEye::None;
+		float StereoSeparation = 20.0f;
+		float StereoConvergence = 20.0f;
+		std::string StereoConvergenceCycleValues = "10, 20, 30, 60, 120";
+		float StereoUiDepth = 0.0f;
+		float StereoUiSecondLayerDepth = 0.0f;
+		int StereoUiDetectMode = 2;
+		int StereoUiDetectThreshold = 80;
+		bool StereoSwapEyes = false;
+		bool StereoDisableCorrectSbsFramebufferSize = false;
+		bool StereoCloseDepthFix = false;
+		bool StereoSkyFix = false;
+		bool StereoRequireZVaries = false;
+		bool StereoStencilRequireZTestGequal = false;
+		bool StereoRequireRtaCorrection = false;
+		bool StereoRejectRegionRect = false;
+		bool StereoFixStencilShadows1 = false;
+		bool StereoFixStencilShadows2 = false;
+		bool StereoFixStencilShadows3 = false;
+		bool StereoFixStencilShadows4 = false;
+		bool StereoRejectFixedQ = false;
+		bool StereoRejectZTestAlways = false;
+		bool StereoUiDetectSkyDepth = false;
+		bool StereoUiDetectFst = false;
+		bool StereoUiDetectFullscreenDrawArea = false;
+		bool StereoUiDetectFullscreenSprite = false;
+		bool StereoUiSecondLayerSelector1 = false;
+		bool StereoUiSecondLayerSelector2 = false;
+		bool StereoUiSecondLayerSelector3 = false;
+		bool StereoUiSecondLayerSelector4 = false;
+		bool StereoUiSecondLayerSelector5 = false;
+		bool StereoRejectTfxDecal = false;
+		bool StereoSbsRemapMono = false;
+		int StereoSbsRemapFix = 3;
+		int StereoFeedbackLoopFix = 0;
 
 		u16 SWExtraThreads = 2;
 		u16 SWExtraThreadsHeight = 4;

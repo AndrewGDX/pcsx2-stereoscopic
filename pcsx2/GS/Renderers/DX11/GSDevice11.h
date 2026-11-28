@@ -344,9 +344,12 @@ public:
 
 	// Helpers and utility draws.
 	void DrawPrimitive();
+	void DrawPrimitive(u32 instance_count);
 	void DrawIndexedPrimitive();
+	void DrawIndexedPrimitive(u32 instance_count);
 	void DrawIndexedPrimitive(int offset, int count);
-	void DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion);
+	void DrawIndexedPrimitive(int offset, int count, u32 instance_count);
+	void DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion, u32 instance_count);
 
 	// Main GS primitive draws.
 	void Draw(const GSHWDrawConfig& config);

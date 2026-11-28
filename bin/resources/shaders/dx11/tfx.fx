@@ -167,6 +167,8 @@ struct VS_OUTPUT
 	float4 p : SV_Position;
 	float4 t : TEXCOORD0;
 	float4 ti : TEXCOORD2;
+	noperspective float2 stereo_pos : TEXCOORD3;
+	nointerpolation float stereo_eye : TEXCOORD4;
 
 #if VS_IIP != 0 || GS_IIP != 0 || PS_IIP != 0
 	float4 c : COLOR0;
@@ -183,6 +185,8 @@ struct PS_INPUT
 	noperspective centroid float4 p : SV_Position;
 	float4 t : TEXCOORD0;
 	float4 ti : TEXCOORD2;
+	noperspective float2 stereo_pos : TEXCOORD3;
+	nointerpolation float stereo_eye : TEXCOORD4;
 #if VS_IIP != 0 || GS_IIP != 0 || PS_IIP != 0
 	float4 c : COLOR0;
 #else
@@ -279,15 +283,25 @@ cbuffer cb1
 	float2 TC_OffsetHack;
 	float2 STScale;
 	float4x4 DitherMatrix;
-	float ScaledScaleFactor;
-	float RcpScaleFactor;
+	float2 ScaledScaleFactor;
+	float2 RcpScaleFactor;
 	float RtScaleFactor; // the render target's scale; ScaledScaleFactor is the texture's
 	float _pad1_cb1;
+	float _pad2_cb1;
+	float _pad3_cb1;
 	float LineCovScale;
 	uint SubstituteAlphaKeep;
 	uint SubstituteAlphaValue;
 	uint DitherPhase;
 	float4 NativeTexelGrid;
+	float4 StereoRemap;
+	float4 StereoClipParams;
+	float4 StereoScissorLeft;
+	float4 StereoScissorRight;
+	float4 StereoDrawLeft;
+	float4 StereoDrawRight;
+	float4 StereoSource;
+	float4 StereoTarget;
 };
 
 float4 RtLoad(int2 xy)
@@ -320,6 +334,67 @@ void DepthWrite(int2 xy, float d)
 #if PS_ROV_DEPTH
 	DepthTextureRov[xy] = d;
 #endif
+}
+
+static float PackedEye = 0.0;
+
+// All packed shader reads use explicit eye-local or screen coordinates.
+float packed_eye()
+{
+    return (PackedEye > 0.0 ? 1.0 : 0.0);
+}
+
+float2 packed_origin(float4 image, bool source)
+{
+    // Mono remapping selects the source eye only; screen coordinates still belong to the destination eye. (AI-assisted)
+    float eye = (source && StereoRemap.x > 0.5 && StereoRemap.z >= 0.0) ? StereoRemap.z : packed_eye();
+    return float2(eye * image.x * 0.5, 0.0);
+}
+
+int2 packed_texel(int2 p, bool screen_position)
+{
+    uint flags = uint(StereoSource.w);
+    if (StereoSource.z < 0.5 || (flags & (screen_position ? 8u : 2u)) == 0u)
+        return p;
+    float2 origin = packed_origin(StereoSource, true);
+    float2 extent = StereoSource.xy * (float2(0.5, 1.0));
+    float2 local = float2(p);
+    if (screen_position)
+        local -= packed_origin(StereoTarget, false);
+    float2 physical = local + origin;
+    if ((flags & 4u) != 0u)
+        physical = clamp(physical, origin, max(origin, origin + extent - float2(1.0, 1.0)));
+    return int2(physical);
+}
+
+float2 packed_clamp_uv(float2 uv)
+{
+    if (StereoSource.z > 0.5 && (uint(StereoSource.w) & 4u) != 0u)
+    {
+        float2 extent = float2(0.5, 1.0);
+        float2 origin = packed_origin(StereoSource, true) / StereoSource.xy;
+        float2 half_texel = float2(0.5, 0.5) / StereoSource.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
+}
+
+float2 packed_uv(float2 uv)
+{
+    uint flags = uint(StereoSource.w);
+    if (StereoSource.z < 0.5 || (flags & 1u) == 0u)
+        return uv;
+    if ((flags & 16u) != 0u) uv.x = frac(uv.x);
+    if ((flags & 32u) != 0u) uv.y = frac(uv.y);
+    float2 extent = float2(0.5, 1.0);
+    float2 origin = packed_origin(StereoSource, true) / StereoSource.xy;
+    uv = uv * extent + origin;
+    if ((flags & 4u) != 0u)
+    {
+        float2 half_texel = float2(0.5, 0.5) / StereoSource.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
 }
 
 #if (PS_AUTOMATIC_LOD != 1) && (PS_MANUAL_LOD == 1)
@@ -470,7 +545,7 @@ float4 sample_c_af(float2 uv, float uv_w)
 		for (int i = 0; i < aniso_ratio_i; i++)
 		{
 			float2 d = -aniso_line + (0.5f + i) * segment;	
-			float2 uv_sample = uv + d;
+			float2 uv_sample = packed_clamp_uv(uv + d);
 			float4 sample_colour = Texture.SampleLevel(TextureSampler, uv_sample, lod);
 			num += sample_colour;
 		}
@@ -481,12 +556,12 @@ float4 sample_c_af(float2 uv, float uv_w)
 }
 #endif
 
-float4 sample_c(float2 uv, float uv_w, int2 xy)
+float4 sample_c(float2 uv, float uv_w, int2 xy, float stereo_eye)
 {
 #if PS_TEX_IS_FB == 1
 	return RtLoad(xy);
 #elif PS_REGION_RECT == 1
-	return Texture.Load(int3(int2(uv), 0));
+	return Texture.Load(int3(packed_texel(int2(uv), false), 0));
 #else
 	if (PS_POINT_SAMPLER)
 	{
@@ -512,6 +587,19 @@ float4 sample_c(float2 uv, float uv_w, int2 xy)
 		uv.y = uv.y * STScale.y;
 	#endif
 #endif
+
+	if (StereoSource.z > 0.5)
+		uv = packed_uv(uv);
+	else
+	{
+	bool use_forced_eye = (StereoRemap.z >= 0.0f);
+	if (StereoRemap.x > 0.5f && (use_forced_eye || stereo_eye != 0.0f))
+	{
+		float eye_index = use_forced_eye ? StereoRemap.z : (stereo_eye > 0.0f ? 1.0f : 0.0f);
+		uv.x = uv.x * 0.5f + eye_index * 0.5f;
+		}
+
+	}
 
 #if PS_ANISOTROPIC_FILTERING > 1
 	return sample_c_af(uv, uv_w);
@@ -614,26 +702,26 @@ float4 clamp_wrap_uv(float4 uv)
 	return uv;
 }
 
-float4x4 sample_4c(float4 uv, float uv_w, int2 xy)
+float4x4 sample_4c(float4 uv, float uv_w, int2 xy, float stereo_eye)
 {
 	float4x4 c;
 
-	c[0] = sample_c(uv.xy, uv_w, xy);
-	c[1] = sample_c(uv.zy, uv_w, xy);
-	c[2] = sample_c(uv.xw, uv_w, xy);
-	c[3] = sample_c(uv.zw, uv_w, xy);
+	c[0] = sample_c(uv.xy, uv_w, xy, stereo_eye);
+	c[1] = sample_c(uv.zy, uv_w, xy, stereo_eye);
+	c[2] = sample_c(uv.xw, uv_w, xy, stereo_eye);
+	c[3] = sample_c(uv.zw, uv_w, xy, stereo_eye);
 
 	return c;
 }
 
-uint4 sample_4_index(float4 uv, float uv_w, int2 xy)
+uint4 sample_4_index(float4 uv, float uv_w, int2 xy, float stereo_eye)
 {
 	float4 c;
 
-	c.x = sample_c(uv.xy, uv_w, xy).a;
-	c.y = sample_c(uv.zy, uv_w, xy).a;
-	c.z = sample_c(uv.xw, uv_w, xy).a;
-	c.w = sample_c(uv.zw, uv_w, xy).a;
+	c.x = sample_c(uv.xy, uv_w, xy, stereo_eye).a;
+	c.y = sample_c(uv.zy, uv_w, xy, stereo_eye).a;
+	c.z = sample_c(uv.xw, uv_w, xy, stereo_eye).a;
+	c.w = sample_c(uv.zw, uv_w, xy, stereo_eye).a;
 
 	// Denormalize value
 	uint4 i;
@@ -681,7 +769,7 @@ uint fetch_raw_depth(int2 xy)
 #if PS_TEX_IS_FB == 1
 	float4 col = RtLoad(xy);
 #else
-	float4 col = Texture.Load(int3(xy, 0));
+	float4 col = Texture.Load(int3(packed_texel(xy, true), 0));
 #endif
 	return (uint)(col.r * exp2(32.0f));
 }
@@ -691,7 +779,7 @@ float4 fetch_raw_color(int2 xy)
 #if PS_TEX_IS_FB == 1
 	return RtLoad(xy);
 #else
-	return Texture.Load(int3(xy, 0));
+	return Texture.Load(int3(packed_texel(xy, true), 0));
 #endif
 }
 
@@ -700,7 +788,7 @@ float4 fetch_c(int2 uv)
 #if PS_TEX_IS_FB == 1
 	return RtLoad(uv);
 #else
-	return Texture.Load(int3(uv, 0));
+	return Texture.Load(int3(packed_texel(uv, false), 0));
 #endif
 }
 
@@ -746,7 +834,7 @@ int2 clamp_wrap_uv_depth(int2 uv)
 
 float4 sample_depth(float2 st, float2 pos)
 {
-	float2 uv_f = (float2)clamp_wrap_uv_depth(int2(st)) * (float2)ScaledScaleFactor;
+	float2 uv_f = (float2)clamp_wrap_uv_depth(int2(st)) * ScaledScaleFactor;
 
 #if PS_REGION_RECT == 1
 	uv_f = clamp(uv_f + STRange.xy, STRange.xy, STRange.zw);
@@ -905,7 +993,7 @@ float4 fetch_gXbY(int2 xy)
 	}
 }
 
-float4 sample_color(float2 st, float uv_w, int2 xy)
+float4 sample_color(float2 st, float uv_w, int2 xy, float stereo_eye)
 {
 	#if PS_TCOFFSETHACK
 	st += TC_OffsetHack.xy;
@@ -917,7 +1005,7 @@ float4 sample_color(float2 st, float uv_w, int2 xy)
 
 	if (PS_LTF == 0 && PS_AEM_FMT == FMT_32 && PS_PAL_FMT == 0 && PS_REGION_RECT == 0 && PS_WMS < 2 && PS_WMT < 2)
 	{
-		c[0] = sample_c(st, uv_w, xy);
+		c[0] = sample_c(st, uv_w, xy, stereo_eye);
 	}
 	else
 	{
@@ -941,9 +1029,9 @@ float4 sample_color(float2 st, float uv_w, int2 xy)
 		uv = clamp_wrap_uv(uv);
 
 #if PS_PAL_FMT != 0
-			c = sample_4p(sample_4_index(uv, uv_w, xy));
+			c = sample_4p(sample_4_index(uv, uv_w, xy, stereo_eye));
 #else
-			c = sample_4c(uv, uv_w, xy);
+			c = sample_4c(uv, uv_w, xy, stereo_eye);
 #endif
 	}
 
@@ -1091,7 +1179,7 @@ float4 ps_color(PS_INPUT input)
 #elif PS_DEPTH_FMT > 0
 	float4 T = sample_depth(st_int, input.p.xy);
 #else
-	float4 T = sample_color(st, input.t.w, int2(input.p.xy));
+	float4 T = sample_color(st, input.t.w, int2(input.p.xy), input.stereo_eye);
 #endif
 
 	if (PS_SHUFFLE && !PS_SHUFFLE_SAME && !PS_READ16_SRC && !(PS_PROCESS_BA == SHUFFLE_READWRITE && PS_PROCESS_RG == SHUFFLE_READWRITE))
@@ -1402,6 +1490,28 @@ PS_OUTPUT ps_main(PS_INPUT input)
 void ps_main(PS_INPUT input)
 #endif
 {
+	PackedEye = input.stereo_eye;
+	if (input.stereo_eye != 0.0f)
+	{
+		if (StereoClipParams.x > 0.5f)
+		{
+			float2 frag = input.p.xy;
+			float4 sc = (input.stereo_eye > 0.0f) ? StereoScissorRight : StereoScissorLeft;
+			float4 da = (input.stereo_eye > 0.0f) ? StereoDrawRight : StereoDrawLeft;
+			if (StereoClipParams.y > 0.5f && (frag.x < sc.x || frag.y < sc.y || frag.x >= sc.z || frag.y >= sc.w))
+				discard;
+			if (StereoClipParams.z > 0.5f && (frag.x < da.x || frag.y < da.y || frag.x >= da.z || frag.y >= da.w))
+				discard;
+		}
+		else
+		{
+			{
+				if ((input.stereo_eye < 0.0f && input.stereo_pos.x > 0.0f) ||
+					(input.stereo_eye > 0.0f && input.stereo_pos.x < 0.0f))
+					discard;
+			}
+		}
+	}
 	// Must floor before depth testing.
 #if PS_ZFLOOR
 	input.p.z = floor(input.p.z * exp2(32.0f)) * exp2(-32.0f);
@@ -1720,6 +1830,8 @@ cbuffer cb0
 	float2 PointSize;
 	uint MaxDepth;
 	float LineAA1Width;
+	float4 StereoParams;
+	float4 StereoDepth;
 };
 
 #ifdef DX12
@@ -1734,9 +1846,10 @@ cbuffer cb2
 	uint _cb2_pad1;
 };
 
-VS_OUTPUT vs_main(VS_INPUT input)
+VS_OUTPUT vs_main(VS_INPUT input, uint instance_id : SV_InstanceID)
 {
 	// Clamp to max depth, gs doesn't wrap
+	const uint original_z = input.z;
 	input.z = min(input.z, MaxDepth);
 
 	VS_OUTPUT output;
@@ -1750,6 +1863,31 @@ VS_OUTPUT vs_main(VS_INPUT input)
 
 	output.p.xy = output.p.xy * float2(VertexScale.x, -VertexScale.y) - float2(VertexOffset.x, -VertexOffset.y);
 	output.p.z *= exp2(-32.0f);		// integer->float depth
+
+	// Apply stereoscopic 3D offset if enabled
+	// Based on Nvidia 3D Vision Automatic Best Practices Guide
+	int stereo_mode = int(StereoParams.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((instance_id & 1u) ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float stereo_z = StereoDepth.z > 0.5f ?
+			(StereoDepth.z > 1.5f ? input.q : float(original_z)) * StereoDepth.x + StereoDepth.y : float(input.z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
+		output.p.x += clamp(eye_sep * min(depth, 1.0f), -0.2f, 0.2f);
+
+		output.p.x *= 0.5f;
+		output.p.x += eye_sign * 0.5f;
+	}
+
+	output.stereo_pos = output.p.xy;
+	output.stereo_eye = (stereo_mode > 0) ? ((instance_id & 1u) ? 1.0f : -1.0f) : 0.0f;
 
 	if(VS_TME)
 	{
@@ -1937,11 +2075,11 @@ void extrapolate_aa1_triangle_edge(inout VS_OUTPUT v0, VS_OUTPUT v1, VS_OUTPUT v
 	v0.t.z += dot(weights, df); // Extrapolate fog
 }
 
-VS_OUTPUT vs_main_expand(uint vid : SV_VertexID)
+VS_OUTPUT vs_main_expand(uint vid : SV_VertexID, uint instance_id : SV_InstanceID)
 {
 #if VS_EXPAND == VS_EXPAND_POINT
 
-	VS_OUTPUT vtx = vs_main(load_vertex(vid >> 2));
+	VS_OUTPUT vtx = vs_main(load_vertex(vid >> 2), instance_id);
 
 	vtx.p.x += ((vid & 1u) != 0u) ? PointSize.x : 0.0f;
 	vtx.p.y += ((vid & 2u) != 0u) ? PointSize.y : 0.0f;
@@ -1960,8 +2098,8 @@ VS_OUTPUT vs_main_expand(uint vid : SV_VertexID)
 	bool is_bottom = (vid & 2u) != 0u;
 	bool is_right = (vid & 1u) != 0u;
 	uint vid_other = is_bottom ? vid_base - 1 : vid_base + 1;
-	VS_OUTPUT vtx = vs_main(load_vertex(vid_base));
-	VS_OUTPUT other = vs_main(load_vertex(vid_other));
+	VS_OUTPUT vtx = vs_main(load_vertex(vid_base), instance_id);
+	VS_OUTPUT other = vs_main(load_vertex(vid_other), instance_id);
 
 	// Use bottom minus top for delta regardless of which vertex we are expanding.
 	float2 line_delta = is_bottom ? (vtx.p.xy - other.p.xy) : (other.p.xy - vtx.p.xy);
@@ -1991,8 +2129,8 @@ VS_OUTPUT vs_main_expand(uint vid : SV_VertexID)
 	uint vid_lt = vid_base & ~1u;
 	uint vid_rb = vid_base | 1u;
 
-	VS_OUTPUT lt = vs_main(load_vertex(vid_lt));
-	VS_OUTPUT rb = vs_main(load_vertex(vid_rb));
+	VS_OUTPUT lt = vs_main(load_vertex(vid_lt), instance_id);
+	VS_OUTPUT rb = vs_main(load_vertex(vid_rb), instance_id);
 	VS_OUTPUT vtx = rb;
 
 	bool is_right = ((vid & 1u) != 0u);
@@ -2026,7 +2164,7 @@ VS_OUTPUT vs_main_expand(uint vid : SV_VertexID)
 	VS_OUTPUT vtx;
 	if (interior)
 	{
-		vtx = vs_main(load_vertex(load_index(3u * prim_id + prim_offset)));
+		vtx = vs_main(load_vertex(load_index(3u * prim_id + prim_offset)), instance_id);
 		vtx.inv_cov = 0.0f; // Full coverage
 		vtx.interior = 1u;
 	}
@@ -2044,9 +2182,9 @@ VS_OUTPUT vs_main_expand(uint vid : SV_VertexID)
 		bool is_bottom = (2u <= edge_offset) && (edge_offset <= 4u);
 		bool is_outside = (edge_offset & 1u) != 0u;
 
-		vtx = vs_main(load_vertex(load_index(3u * prim_id + (is_bottom ? i1 : i0))));
-		VS_OUTPUT other = vs_main(load_vertex(load_index(3u * prim_id + (is_bottom ? i0 : i1))));
-		VS_OUTPUT opposite = vs_main(load_vertex(load_index(3u * prim_id + i2)));
+		vtx = vs_main(load_vertex(load_index(3u * prim_id + (is_bottom ? i1 : i0))), instance_id);
+		VS_OUTPUT other = vs_main(load_vertex(load_index(3u * prim_id + (is_bottom ? i0 : i1))), instance_id);
+		VS_OUTPUT opposite = vs_main(load_vertex(load_index(3u * prim_id + i2)), instance_id);
 
 		float2x2 pos_deltas = get_xy_deltas_unscaled(vtx, other, opposite);
 
@@ -2072,9 +2210,9 @@ VS_OUTPUT vs_main_expand(uint vid : SV_VertexID)
 		bool is_far_corner = cap_offset == 2u || cap_offset == 5u;
 		bool is_first_tri = cap_offset < 3u;
 
-		vtx = vs_main(load_vertex(load_index(3u * prim_id + i0)));
-		VS_OUTPUT other = vs_main(load_vertex(load_index(3u * prim_id + (is_first_tri ? i1 : i2))));
-		VS_OUTPUT opposite = vs_main(load_vertex(load_index(3u * prim_id + (is_first_tri ? i2 : i1))));
+		vtx = vs_main(load_vertex(load_index(3u * prim_id + i0)), instance_id);
+		VS_OUTPUT other = vs_main(load_vertex(load_index(3u * prim_id + (is_first_tri ? i1 : i2))), instance_id);
+		VS_OUTPUT opposite = vs_main(load_vertex(load_index(3u * prim_id + (is_first_tri ? i2 : i1))), instance_id);
 
 		float2x2 pos_deltas = get_xy_deltas_unscaled(vtx, other, opposite);
 

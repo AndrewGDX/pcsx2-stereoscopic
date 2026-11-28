@@ -17,6 +17,7 @@
 #include "ImGui/ImGuiFullscreen.h"
 #include "ImGui/ImGuiManager.h"
 #include "ImGui/ImGuiOverlays.h"
+#include "ImGui/StereoscopyOverlay.h"
 #include "Input/InputManager.h"
 #include "MTGS.h"
 #include "Patch.h"
@@ -528,6 +529,7 @@ void FullscreenUI::UpdateGameDetails(std::string path, std::string serial, std::
 
 void FullscreenUI::PauseForMenuOpen(bool set_pause_menu_open)
 {
+	StereoscopyOverlay::RequestClose();
 	s_was_paused_on_quick_menu_open = (VMManager::GetState() == VMState::Paused);
 	if (Host::GetBoolSettingValue("UI", "PauseOnMenu", true) && !s_was_paused_on_quick_menu_open)
 		Host::RunOnCPUThread([]() { VMManager::SetPaused(true); });

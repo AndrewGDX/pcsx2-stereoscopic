@@ -23,6 +23,7 @@
 #include "GameDatabase.h"
 #include "GameList.h"
 #include "Host.h"
+#include "ImGui/StereoscopyOverlay.h"
 #include "INISettingsInterface.h"
 #include "ImGui/FullscreenUI.h"
 #include "ImGui/ImGuiOverlays.h"
@@ -61,6 +62,7 @@
 
 #include "common/ARCADE.h"
 #include "common/Console.h"
+#include "common/MemorySettingsInterface.h"
 #include "common/Error.h"
 #include "common/FileSystem.h"
 #include "common/FPControl.h"
@@ -80,8 +82,11 @@
 #include "discord_rpc.h"
 #include "fmt/format.h"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <common/RedtapeWilCom.h>
@@ -901,6 +906,7 @@ void VMManager::LoadCoreSettings(SettingsInterface& si)
 			EmuConfig.PerGameClaimsDynamicEECycleRate = true;
 	}
 
+	StereoscopyOverlay::ApplyPreview(EmuConfig.GS);
 	Patch::ApplyPatchSettingOverrides();
 
 	// Achievements hardcore mode disallows setting some configuration options.
@@ -1125,6 +1131,65 @@ void VMManager::ApplySettings()
 	if (s_emulation_only_mode.load(std::memory_order_acquire))
 		ReleaseNonEssentialRuntimeResources(s_emulation_only_release_flags.load(std::memory_order_acquire));
 	AutoTune::OnSettingsApplied();
+}
+
+// Runtime-only adjustment: settings interfaces retain the saved convergence. (AI-assisted)
+void VMManager::CycleStereoConvergence()
+{
+	if (!HasValidVM())
+		return;
+
+	std::vector<float> values;
+	for (std::string_view token : StringUtil::SplitString(EmuConfig.GS.StereoConvergenceCycleValues, ','))
+	{
+		token = StringUtil::StripWhitespace(token);
+		if (token.empty())
+			continue;
+		std::string_view remaining;
+		const auto value = StringUtil::FromChars<float>(token, &remaining);
+		if (!value || !remaining.empty() || !std::isfinite(*value) || *value < 0.0f || *value > 1000.0f)
+			continue;
+		if (std::find(values.begin(), values.end(), *value) == values.end())
+			values.push_back(*value);
+	}
+	if (values.empty())
+		return;
+
+	const auto current = std::find(values.begin(), values.end(), EmuConfig.GS.StereoConvergence);
+	const float next = (current == values.end() || std::next(current) == values.end()) ? values.front() : *std::next(current);
+	MTGS::WaitGS(false);
+	const Pcsx2Config old_config(EmuConfig);
+	EmuConfig.GS.StereoConvergence = next;
+	// Interaction with live overlay edits needs proper testing. (AI-assisted)
+	CheckForGSConfigChanges(old_config);
+}
+
+void VMManager::RefreshStereoscopySettings()
+{
+	if (!HasValidVM())
+		return;
+	MTGS::WaitGS(false);
+	Pcsx2Config old_config(EmuConfig);
+	{
+		FPControlRegisterBackup fpcr_backup(FPControlRegister::GetDefault());
+		auto lock = Host::GetSettingsLock();
+		MemorySettingsInterface values, defaults;
+		SettingsSaveWrapper save(values), save_defaults(defaults);
+		EmuConfig.GS.LoadSave(save);
+		Pcsx2Config::GSOptions factory;
+		factory.LoadSave(save_defaults);
+		SettingsInterface* effective = Host::GetSettingsInterface();
+		for (const auto& setting : StereoscopyOverlay::GetSettings())
+		{
+			const std::string fallback = defaults.GetStringValue("EmuCore/GS", setting.key);
+			values.SetStringValue("EmuCore/GS", setting.key,
+				effective->GetStringValue("EmuCore/GS", setting.key, fallback.c_str()).c_str());
+		}
+		SettingsLoadWrapper load(values);
+		EmuConfig.GS.LoadSave(load);
+		StereoscopyOverlay::ApplyPreview(EmuConfig.GS);
+	}
+	CheckForGSConfigChanges(old_config);
 }
 
 void VMManager::ApplyCoreSettings()
@@ -1354,8 +1419,23 @@ std::string VMManager::GetSerialForGameSettings()
 void (*g_android_before_game_settings_load)(const std::string& serial, const std::string& path) = nullptr;
 #endif
 
+std::string VMManager::GetCurrentGameSettingsPath()
+{
+	const u32 crc = GetDiscCRC();
+	if (crc == 0 && !(Arcade::IsActive() && !GetSerialForGameSettings().empty()))
+		return {};
+
+	std::string filename = GetGameSettingsPath(GetSerialForGameSettings(), crc);
+	if (FileSystem::FileExists(filename.c_str()))
+		return filename;
+
+	filename = GetGameSettingsPath({}, crc);
+	return FileSystem::FileExists(filename.c_str()) ? filename : std::string();
+}
+
 bool VMManager::UpdateGameSettingsLayer()
 {
+	StereoscopyOverlay::Close(false);
 	std::unique_ptr<INISettingsInterface> new_interface;
 	// An arcade game's settings are its gameid's, with CRC 0 (PCSX2x6).
 	if (s_disc_crc != 0 || (Arcade::IsActive() && !s_disc_serial.empty()))
@@ -1434,6 +1514,7 @@ bool VMManager::ReloadGameSettingsLayer()
 
 void VMManager::UpdateDiscDetails(bool booting)
 {
+	StereoscopyOverlay::Close();
 	std::string memcardFilters;
 	{
 		// Only need to protect writes with the mutex.
@@ -2479,6 +2560,7 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 
 void VMManager::Shutdown(bool save_resume_state)
 {
+	StereoscopyOverlay::Close();
 	// we'll probably already be stopping (this is how Qt calls shutdown),
 	// but just in case, so any of the stuff we call here knows we don't have a valid VM.
 	s_state.store(VMState::Stopping, std::memory_order_release);

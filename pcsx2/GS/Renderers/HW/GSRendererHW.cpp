@@ -28,6 +28,19 @@
 #include <bit>
 #include <limits>
 
+extern bool FMVstarted;
+
+namespace
+{
+__fi float ComputeStereoUiDetectThresholdCutoff(int threshold)
+{
+	if (threshold < 100)
+		return 9000000.0f - static_cast<float>(threshold) * 82000.0f;
+
+	const float threshold_f = static_cast<float>(threshold);
+	return static_cast<float>(2000000.0 - std::pow(static_cast<double>(threshold_f) * 3.2e28, 0.2));
+}
+}
 using PS_ATST  = GSShader::PS_ATST;
 using PS_AFAIL = GSShader::PS_AFAIL;
 
@@ -37,6 +50,7 @@ GSRendererHW::GSRendererHW()
 	MULTI_ISA_SELECT(GSRendererHWPopulateFunctions)(*this);
 	m_mipmap = GSConfig.HWMipmap;
 	SetTCOffset();
+	m_stereo_ui_detect_threshold_cutoff = ComputeStereoUiDetectThresholdCutoff(GSConfig.StereoUiDetectThreshold);
 
 	pxAssert(!g_texture_cache);
 	g_texture_cache = std::make_unique<GSTextureCache>();
@@ -126,6 +140,8 @@ void GSRendererHW::Reset(bool hardware_reset)
 {
 	m_row_run.open = false;
 	CopyRunDisarm();
+	m_stereo_projection.Reset();
+	m_stereo_shadow.Reset();
 	// Read back on CSR Reset, conditional downloading on render swap etc handled elsewhere.
 	if (!hardware_reset)
 		g_texture_cache->ReadbackAll();
@@ -150,6 +166,11 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
 		g_texture_cache->DiscardPendingDownloads();
 	}
 
+	if (old_config.StereoProjectionDepth != GSConfig.StereoProjectionDepth || old_config.StereoMode != GSConfig.StereoMode)
+		m_stereo_projection.Reset();
+	if (old_config.StereoFixStencilShadows3 != GSConfig.StereoFixStencilShadows3 ||
+		old_config.StereoFixStencilShadows4 != GSConfig.StereoFixStencilShadows4 || old_config.StereoMode != GSConfig.StereoMode)
+		m_stereo_shadow.Reset();
 	GSRenderer::UpdateSettings(old_config);
 	CopyRunDisarm();
 	m_mipmap = GSConfig.HWMipmap;
@@ -160,6 +181,7 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
 	m_states.Flush();
 	m_row_run.open = false;
 	m_state_caps = -1;
+	m_stereo_ui_detect_threshold_cutoff = ComputeStereoUiDetectThresholdCutoff(GSConfig.StereoUiDetectThreshold);
 }
 
 void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
@@ -222,7 +244,11 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 	m_skip = 0;
 	m_skip_offset = 0;
 
+	// Inversion transactions are scoped to one rendered field.
+	m_stereo_shadow.Reset();
 	GSRenderer::VSync(field, registers_written, idle_frame);
+	if (GSConfig.StereoProjectionDepth && GSConfig.StereoMode != GSStereoMode::Off && !idle_frame)
+		m_stereo_projection.EndFrame();
 }
 
 GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
@@ -1686,7 +1712,7 @@ GSVector4i GSRendererHW::ComputeBoundingBoxRT(const GSVector2i& rtsize, float rt
 					  m_vt.m_primclass == GS_POINT_CLASS;
 	const GSVector4 offset = wide ? GSVector4(-2.0f, 2.0f) : GSVector4(-1.0f, 1.0f); // Round value
 	const GSVector4 box = m_vt.m_min.p.upld(m_vt.m_max.p) + offset.xxyy();
-	return GSVector4i(box * GSVector4(rtscale)).rintersect(GSVector4i(0, 0, rtsize.x, rtsize.y));
+	return GSVector4i(box * GetStereoScaleVector4(rtscale)).rintersect(GSVector4i(0, 0, rtsize.x, rtsize.y));
 }
 
 GSVector4i GSRendererHW::ComputeBoundingBoxTex(const GSVector2i& texsize, const GSVector4i& coverage, const GSVector4i& region, float texscale)
@@ -2807,6 +2833,8 @@ void GSRendererHW::InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GS
 	// first), and the download touches only local memory, so either order leaves the same state; flushing
 	// first keeps the texture cache current for everything after it.
 	g_texture_cache->MaterialiseHeldPages(BITBLTBUF.DBP, BITBLTBUF.DBW, BITBLTBUF.DPSM, r);
+	// Transfers may overwrite or alias the tracked depth storage.
+	m_stereo_shadow.Reset();
 	// printf("HW: [%d] InvalidateVideoMem %d,%d - %d,%d %05x (%d)\n", static_cast<int>(g_perfmon.GetFrame()), r.left, r.top, r.right, r.bottom, static_cast<int>(BITBLTBUF.DBP), static_cast<int>(BITBLTBUF.DPSM));
 
 	// This is gross, but if the EE write loops, we need to split it on the 2048 border.
@@ -3634,10 +3662,85 @@ void GSRendererHW::Draw()
 	m_cached_ctx.FRAME = context->FRAME;
 	m_cached_ctx.ZBUF = context->ZBUF;
 
+	if (GSConfig.StereoProjectionDepth && GSConfig.StereoMode != GSStereoMode::Off)
+	{
+		// Optimized clears may never reach DrawPrims. Invalidate inheritance here,
+		// retaining the learned reference across the game's depth-buffer clears.
+		if (m_cached_ctx.DepthWrite() && m_cached_ctx.TEST.ZTST == ZTST_ALWAYS)
+			m_stereo_projection.InvalidateDepth(m_cached_ctx.ZBUF.Block());
+		else if (m_vt.m_primclass != GS_TRIANGLE_CLASS || !m_cached_ctx.DepthRead())
+			m_stereo_projection.Invalidate(GetStereoProjectionKey());
+	}
+
 	if (IsBadFrame())
 	{
 		GL_INS("HW: Warning skipping a draw call (%lld)", s_n);
 		return;
+	}
+
+	m_stereo_inverted_shadow_draw = false;
+
+	if ((GSConfig.StereoFixStencilShadows3 || GSConfig.StereoFixStencilShadows4) && GSConfig.StereoMode != GSStereoMode::Off)
+	{
+		// Observe original GS registers before optimized clears can return early.
+		// Jak II and God of War invert depth before drawing shadow volumes. (AI-assisted)
+		const GSVector4i bounds = GSVector4i((m_vt.m_min.p.upld(m_vt.m_max.p) + GSVector4::cxpr(0.4f)).round<Round_NearestInt>())
+		                              .rintersect(context->scissor.in);
+		const GSStereoShadow::Key key{context->ZBUF.Block(), context->FRAME.FBW};
+		const GSStereoShadow::Rect rect{bounds.x, bounds.y, bounds.z, bounds.w};
+		const GIFRegALPHA& alpha = context->ALPHA;
+		// God of War counts shadow-volume faces in green, with opposite winding
+		// encoded as 1/255. Keep both face groups on the same recovered depth.
+		// Other scenes and Gun still need proper testing. (AI-assisted)
+		const bool green_shadow_volume = GSConfig.StereoFixStencilShadows3 &&
+		                                 m_vt.m_primclass == GS_TRIANGLE_CLASS && !PRIM->TME && !PRIM->IIP && PRIM->ABE &&
+		                                 !m_vt.m_eq.z && m_vt.m_eq.q && context->FRAME.PSM == PSMCT32 &&
+		                                 context->FRAME.FBMSK == 0xffff00ff && context->ZBUF.PSM == PSMZ24 &&
+		                                 context->ZBUF.ZMSK && context->TEST.ZTE && context->TEST.ZTST >= ZTST_GEQUAL &&
+		                                 !context->TEST.ATE && !context->TEST.DATE && !m_draw_env->PABE.PABE &&
+		                                 alpha.A == 0 && alpha.B == 2 && alpha.C == 2 && alpha.D == 1 && alpha.FIX == 128;
+		const bool inversion_format = (context->FRAME.PSM == PSMCT32 && context->FRAME.FBMSK == 0xff000000) ||
+		                              (GSConfig.StereoFixStencilShadows3 && context->FRAME.PSM == PSMCT24 && context->FRAME.FBMSK == 0);
+		const bool invert_depth = m_vt.m_primclass == GS_SPRITE_CLASS && !PRIM->TME && PRIM->ABE &&
+		                          inversion_format && context->ZBUF.PSM == PSMZ24 &&
+		                          context->FRAME.Block() == context->ZBUF.Block() &&
+		                          context->ZBUF.ZMSK && context->TEST.ZTE && context->TEST.ZTST == ZTST_ALWAYS &&
+		                          (!context->TEST.ATE || context->TEST.ATST == ATST_ALWAYS) && !context->TEST.DATE &&
+		                          !m_draw_env->PABE.PABE && m_draw_env->COLCLAMP.CLAMP &&
+		                          alpha.A == 0 && alpha.B == 1 && alpha.C == 2 && alpha.D == 2 && alpha.FIX == 128 &&
+		                          m_vt.m_eq.rgba == 0xffff && (m_vt.m_min.c.rgba32() & 0xffffff) == 0xffffff &&
+		                          bounds.eq(context->scissor.in);
+		if (invert_depth)
+		{
+			// Coverage must be checked before optimized paths can skip DrawPrims.
+			// Reject fractional, overlapping, or incomplete inversion rectangles.
+			std::array<GSStereoShadow::Rect, 64> sprites;
+			bool valid = m_index->tail > 0 && (m_index->tail % 2) == 0 && m_index->tail / 2 <= sprites.size();
+			for (u32 i = 0; valid && i < m_index->tail; i += 2)
+			{
+				const GSVertex& a = m_vertex->buff[m_index->buff[i]];
+				const GSVertex& b = m_vertex->buff[m_index->buff[i + 1]];
+				const int x0 = static_cast<int>(a.XYZ.X) - static_cast<int>(context->XYOFFSET.OFX);
+				const int y0 = static_cast<int>(a.XYZ.Y) - static_cast<int>(context->XYOFFSET.OFY);
+				const int x1 = static_cast<int>(b.XYZ.X) - static_cast<int>(context->XYOFFSET.OFX);
+				const int y1 = static_cast<int>(b.XYZ.Y) - static_cast<int>(context->XYOFFSET.OFY);
+				valid = ((x0 | y0 | x1 | y1) & 15) == 0;
+				sprites[i / 2] = {std::min(x0, x1) / 16, std::min(y0, y1) / 16,
+					std::max(x0, x1) / 16, std::max(y0, y1) / 16};
+			}
+			if (valid && GSStereoShadow::Covers(std::span(sprites.data(), m_index->tail / 2), rect))
+				m_stereo_shadow.Invert(key, rect);
+			else
+				m_stereo_shadow.Reset();
+		}
+		else if ((context->TEST.ZTE && !context->ZBUF.ZMSK) ||
+				 ((context->FRAME.FBMSK & 0xffffff) != 0xffffff && !green_shadow_volume))
+			m_stereo_shadow.Reset();
+		else
+			m_stereo_inverted_shadow_draw = context->ZBUF.PSM == PSMZ24 &&
+			                                m_vt.m_primclass == GS_TRIANGLE_CLASS && !m_vt.m_eq.z && m_vt.m_eq.q &&
+			                                (GSConfig.StereoFixStencilShadows4 || green_shadow_volume) &&
+			                                (context->TEST.ZTE && context->TEST.ZTST >= ZTST_GEQUAL) && m_stereo_shadow.IsInverted(key, rect);
 	}
 
 	// Sometimes everything will get reset and it will draw a single black point in the top left corner,
@@ -3703,16 +3806,20 @@ void GSRendererHW::Draw()
 
 				if (!m_full_screen_shuffle)
 				{
-					m_conf.scissor.w = m_conf.scissor.y + shuffle_height * m_conf.cb_ps.ScaleFactor.z;
+					const float scale = 1.0f / m_conf.cb_ps.ScaleFactor.z;
+					m_conf.scissor.w = m_conf.scissor.y + shuffle_height * scale;
 					if (shuffle_width)
-						m_conf.scissor.z = m_conf.scissor.x + (shuffle_width * m_conf.cb_ps.ScaleFactor.z);
+						m_conf.scissor.z = m_conf.scissor.x + (shuffle_width * scale);
 					else
-						m_conf.scissor.z = std::min(m_conf.scissor.z, static_cast<int>((m_channel_shuffle_width * 64) * m_conf.cb_ps.ScaleFactor.z));
+						m_conf.scissor.z = std::min(m_conf.scissor.z, static_cast<int>((m_channel_shuffle_width * 64) * scale));
 				}
 
 				m_last_rt->UpdateValidity(valid_area);
 
 				m_blend_carry.valid = false; // submitted outside the chain
+				if (IsPackedStereoEnabled())
+					SubmitPackedDraw(nullptr, 0.0f, 0.0f, 0.0f, true);
+				else
 				g_gs_device->RenderHW(m_conf);
 
 				if (GSConfig.DumpGSData)
@@ -4527,6 +4634,11 @@ void GSRendererHW::Draw()
 
 	GSVector2i t_size;
 	float target_scale = 1.0f;
+	// ResizeTexture consumes atlas-scaled destination rectangles. These callers
+	// start in mono pixel space, including when depth temporarily changes scale.
+	const GSVector4 resize_stereo_scale = IsPackedStereoEnabled() ?
+		GetStereoScaleVector4(1.0f) : GSVector4(1.0f);
+
 	bool scaled_copy = false;
 	int scale_draw = 0;
 	GSTextureCache::Target* rt = nullptr;
@@ -4706,7 +4818,7 @@ void GSRendererHW::Draw()
 
 					new_size.y += new_offset;
 
-					const GSVector4i new_drect = GSVector4i(0, new_offset * ds->m_scale, new_size.x * ds->m_scale, new_size.y * ds->m_scale);
+					const GSVector4i new_drect = GSVector4i(GSVector4(0.0f, new_offset * ds->m_scale, new_size.x * ds->m_scale, new_size.y * ds->m_scale) * resize_stereo_scale);
 					ds->ResizeTexture(new_size.x, new_size.y, true, true, new_drect);
 
 					if (src && src->m_from_target && src->m_from_target == ds && src->m_target_direct)
@@ -5006,7 +5118,7 @@ void GSRendererHW::Draw()
 
 					new_size.y += new_offset;
 
-					const GSVector4i new_drect = GSVector4i(0, new_offset * rt->m_scale, new_size.x * rt->m_scale, new_size.y * rt->m_scale);
+					const GSVector4i new_drect = GSVector4i(GSVector4(0.0f, new_offset * rt->m_scale, new_size.x * rt->m_scale, new_size.y * rt->m_scale) * resize_stereo_scale);
 					rt->ResizeTexture(new_size.x, new_size.y, true, true, new_drect);
 
 					if (src && src->m_from_target && src->m_from_target == rt && src->m_target_direct)
@@ -5139,40 +5251,19 @@ void GSRendererHW::Draw()
 				{
 					GSTextureCache::TempZAddress z_address_info = g_texture_cache->GetTemporaryZInfo();
 
-					const int old_z_vertical_offset = (z_address_info.offset / std::max(static_cast<int>(ds->m_TEX0.TBW), 1)) * GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].pgs.y;
-					const int old_z_horizontal_offset = (z_address_info.offset % std::max(static_cast<int>(ds->m_TEX0.TBW), 1)) * GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].pgs.x;
-
 					if (ds->m_TEX0.TBP0 != z_address_info.ZBP || z_address_info.offset != page_offset || z_address_info.rt_offset != rt_page_offset)
 					{
 						if (m_temp_z_full_copy && z_address_info.ZBP == ds->m_TEX0.TBP0)
-						{
-							const int vertical_offset = (z_address_info.rt_offset / std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * frame_psm.pgs.y;
-							const int horizontal_offset = (z_address_info.rt_offset % std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * frame_psm.pgs.x;
-							const int old_z_vertical_offset = (z_address_info.offset / std::max(static_cast<int>(ds->m_TEX0.TBW), 1)) * GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].pgs.y;
-							const int old_z_horizontal_offset = (z_address_info.offset % std::max(static_cast<int>(ds->m_TEX0.TBW), 1)) * GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].pgs.x;
-
-							const GSVector4i dRect = GSVector4i((ds->m_valid.x + old_z_vertical_offset) * ds->m_scale, (ds->m_valid.y + old_z_horizontal_offset) * ds->m_scale, (ds->m_valid.z + old_z_vertical_offset + (1.0f / ds->m_scale)) * ds->m_scale, (ds->m_valid.w + old_z_horizontal_offset + (1.0f / ds->m_scale)) * ds->m_scale);
-							const GSVector4 sRect = GSVector4(((ds->m_valid.x + horizontal_offset) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetWidth()), static_cast<float>((ds->m_valid.y + vertical_offset) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetHeight()), (((ds->m_valid.z + horizontal_offset) + (1.0f / ds->m_scale)) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetWidth()),
-								static_cast<float>((ds->m_valid.w + vertical_offset + (1.0f / ds->m_scale)) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetHeight()));
-
-							GL_CACHE("HW: RT in RT Z copy back draw %lld z_vert_offset %d z_offset %d", s_n, z_vertical_offset, vertical_offset);
-							g_gs_device->StretchRectAuto(g_texture_cache->GetTemporaryZ(), sRect, ds->m_texture, GSVector4(dRect), Nearest);
-						}
+							g_texture_cache->CopyTemporaryZ(ds, ds->m_valid, false);
 
 						g_texture_cache->InvalidateTemporaryZ();
 						m_temp_z_full_copy = false;
 						m_using_temp_z = false;
 					}
-					else if (!m_r.rintersect(z_address_info.rect_since).rempty() && m_cached_ctx.TEST.ZTST > ZTST_ALWAYS)
+					else if (m_cached_ctx.TEST.ZTST > ZTST_ALWAYS &&
+						!m_r.rintersect(z_address_info.rect_since + GSVector4i(z_address_info.depth_to_temp).xyxy()).rempty())
 					{
-						GL_CACHE("HW: RT in RT Updating Z copy on draw %lld z_offset %d", s_n, z_address_info.offset);
-						GSVector4 sRect = GSVector4(z_address_info.rect_since.x / static_cast<float>(ds->m_unscaled_size.x), z_address_info.rect_since.y / static_cast<float>(ds->m_unscaled_size.y), (z_address_info.rect_since.z + (1.0f / ds->m_scale)) / static_cast<float>(ds->m_unscaled_size.x), (z_address_info.rect_since.w + (1.0f / ds->m_scale)) / static_cast<float>(ds->m_unscaled_size.y));
-						GSVector4i dRect = GSVector4i((old_z_horizontal_offset + z_address_info.rect_since.x) * ds->m_scale, (old_z_vertical_offset + z_address_info.rect_since.y) * ds->m_scale, (old_z_horizontal_offset + z_address_info.rect_since.z + (1.0f / ds->m_scale)) * ds->m_scale, (old_z_vertical_offset + z_address_info.rect_since.w + (1.0f / ds->m_scale)) * ds->m_scale);
-
-						sRect = sRect.min(GSVector4(1.0f));
-						dRect = dRect.min_u32(GSVector4i(ds->m_unscaled_size.x * ds->m_scale, ds->m_unscaled_size.y * ds->m_scale).xyxy());
-
-						g_gs_device->StretchRectAuto(ds->m_texture, sRect, g_texture_cache->GetTemporaryZ(), GSVector4(dRect), Nearest);
+						g_texture_cache->CopyTemporaryZ(ds, z_address_info.rect_since, true);
 						z_address_info.rect_since = GSVector4i::zero();
 						g_texture_cache->SetTemporaryZInfo(z_address_info);
 					}
@@ -5192,38 +5283,28 @@ void GSRendererHW::Draw()
 					const u32 horizontal_size = std::max(rt->m_unscaled_size.x, ds->m_unscaled_size.x);
 					const u32 vertical_size = std::max(rt->m_unscaled_size.y, ds->m_unscaled_size.y);
 
-					GSVector4i dRect = GSVector4i(horizontal_offset * ds->m_scale, vertical_offset * ds->m_scale, (horizontal_offset + (ds->m_unscaled_size.x - z_horizontal_offset)) * ds->m_scale, (vertical_offset + (ds->m_unscaled_size.y - z_vertical_offset)) * ds->m_scale);
+					const GSVector2i depth_to_temp(horizontal_offset - z_horizontal_offset, vertical_offset - z_vertical_offset);
+					const GSVector4i offset = GSVector4i(depth_to_temp).xyxy();
 
-					// Size here should match whichever is biggest, since that's probably what's going to happen with it further down.
-					const int new_height = std::min(2048, std::max(t_size.y, static_cast<int>(vertical_size))) * ds->m_scale;
-					const int new_width = std::min(2048, std::max(t_size.x, static_cast<int>(horizontal_size))) * ds->m_scale;
-
-					if (GSTexture* tex = g_gs_device->CreateDepthStencil(new_width, new_height, true))
+					// Size here should match whichever target is biggest.
+					const GSVector2i unscaled_size(std::min(2048, std::max(t_size.x, static_cast<int>(horizontal_size))),
+						std::min(2048, std::max(t_size.y, static_cast<int>(vertical_size))));
+					const GSVector2i size = GSTextureCache::ScaleRenderTargetSize(unscaled_size, ds->m_scale);
+					if (GSTexture* tex = g_gs_device->CreatePackedDepthStencil(size.x, size.y, GSTexture::Format::DepthStencil, true))
 					{
-						GSVector4 sRect = GSVector4(static_cast<float>(z_horizontal_offset) / static_cast<float>(ds->m_unscaled_size.x), static_cast<float>(z_vertical_offset) / static_cast<float>(ds->m_unscaled_size.y), 1.0f , 1.0f);
+						g_texture_cache->SetTemporaryZ(tex);
+						g_texture_cache->SetTemporaryZInfo({ds->m_TEX0.TBP0, page_offset, rt_page_offset, depth_to_temp, GSVector4i::zero()});
 
 						const bool restricted_copy = !(((next_ctx.ZBUF.ZBP == m_context->ZBUF.ZBP && next_ctx.FRAME.FBP == m_context->FRAME.FBP)) && !(IsPossibleChannelShuffle() && src && (!src->m_from_target || EmulateChannelShuffle(src->m_from_target, true)) && !IsPageCopy()));
+					GSVector4i depth_rect = restricted_copy ? m_r - offset :
+						GSVector4i(z_horizontal_offset, z_vertical_offset, ds->m_unscaled_size.x, ds->m_unscaled_size.y);
+					depth_rect.z = std::min(depth_rect.z, depth_rect.x + static_cast<int>(m_cached_ctx.FRAME.FBW * 64));
 
-						if (restricted_copy)
-						{
-							// m_r already has horizontal_offset (rt offset) applied)
-							dRect = GSVector4i(m_r.x * ds->m_scale, m_r.y * ds->m_scale, ((1 + m_r.z) * ds->m_scale), ((1 + m_r.w) * ds->m_scale));
-							sRect = GSVector4(static_cast<float>((m_r.x - horizontal_offset) + z_horizontal_offset) / static_cast<float>(ds->m_unscaled_size.x), static_cast<float>((m_r.y - vertical_offset) + z_vertical_offset) / static_cast<float>(ds->m_unscaled_size.y), (static_cast<float>((m_r.z - horizontal_offset) + z_horizontal_offset) + 1.0f) / static_cast<float>(ds->m_unscaled_size.x), (static_cast<float>((m_r.w - vertical_offset) + z_vertical_offset) + 1.0f) / static_cast<float>(ds->m_unscaled_size.y));
-						}
+						const GSVector4i temp_rect = depth_rect + offset;
+						if (m_cached_ctx.TEST.ZTST > ZTST_ALWAYS || !temp_rect.rintersect(m_r).eq(temp_rect))
+							g_texture_cache->CopyTemporaryZ(ds, depth_rect, true);
 
-						// No point in copying more width than the width of the draw, it's going to be wasted (could still be tall, though).
-						sRect.z = std::min(sRect.z, sRect.x + ((1.0f * ds->m_scale) + (static_cast<float>(m_cached_ctx.FRAME.FBW * 64)) / static_cast<float>(ds->m_unscaled_size.x)));
-						dRect.z = std::min(dRect.z, dRect.x + static_cast<int>(1 * ds->m_scale) + static_cast<int>(static_cast<float>(m_cached_ctx.FRAME.FBW * 64) * ds->m_scale));
-
-						GL_CACHE("HW: RT in RT Z copy on draw %lld z_vert_offset %d", s_n, page_offset);
-
-						if (m_cached_ctx.TEST.ZTST > ZTST_ALWAYS || !dRect.rintersect(GSVector4i(GSVector4(m_r) * ds->m_scale)).eq(dRect))
-						{
-							g_gs_device->StretchRectAuto(ds->m_texture, sRect, tex, GSVector4(dRect), Nearest);
-						}
-						g_texture_cache->SetTemporaryZ(tex);
-						g_texture_cache->SetTemporaryZInfo(ds->m_TEX0.TBP0, page_offset, rt_page_offset);
-						t_size.y = std::max(static_cast<int>(new_height / ds->m_scale), t_size.y);
+						t_size.y = std::max(unscaled_size.y, t_size.y);
 					}
 					else
 					{
@@ -5246,7 +5327,7 @@ void GSRendererHW::Draw()
 			{
 				const GSVector2i unscaled_size = GSTextureCache::AlignTargetSize(ds->m_unscaled_size, target_scale);
 				ds->m_scale = 1;
-				ds->ResizeTexture(unscaled_size.x * target_scale, unscaled_size.y * target_scale, true, true, GSVector4i::loadh(ds->m_unscaled_size * target_scale));
+				ds->ResizeTexture(unscaled_size.x * target_scale, unscaled_size.y * target_scale, true, true, GSVector4i(GSVector4(GSVector4i::loadh(ds->m_unscaled_size * target_scale)) * resize_stereo_scale));
 				// Slightly abusing the texture resize.
 				ds->m_scale = target_scale;
 				ds->m_unscaled_size = unscaled_size;
@@ -5715,7 +5796,10 @@ void GSRendererHW::Draw()
 
 			// We still need to make sure the dimensions of the targets match.
 			// Limit new size to 2048, the GS can't address more than this so may avoid some bugs/crashes.
-			GSVector2i ds_size = m_using_temp_z ? GSVector2i(g_texture_cache->GetTemporaryZ()->GetSize() / ds->m_scale) : (ds ? ds->m_unscaled_size : GSVector2i(0,0));
+			const GSVector2 z_scale = GetStereoScaleVector2(ds ? ds->m_scale : 1.0f);
+			GSVector2i ds_size = m_using_temp_z ?
+				GSVector2i(g_texture_cache->GetTemporaryZ()->GetWidth() / z_scale.x, g_texture_cache->GetTemporaryZ()->GetHeight() / z_scale.y) :
+				(ds ? ds->m_unscaled_size : GSVector2i(0, 0));
 
 			const int new_w = std::min(2048, std::max(new_size.x, std::max(rt ? rt->m_unscaled_size.x : 0, ds ? ds_size.x : 0)));
 			const int new_h = std::min(2048, std::max(new_size.y, std::max(rt ? rt->m_unscaled_size.y : 0, ds ? ds_size.y : 0)));
@@ -5808,7 +5892,7 @@ void GSRendererHW::Draw()
 						GL_INS("HW: RT double buffer copy from FBP 0x%x, %dx%d => %d,%d", old_rt->m_TEX0.TBP0, copy_width, copy_height, 0, old_height);
 
 						// Invalidate has been moved to after DrawPrims(), because we might kill the current sources' backing.
-						g_gs_device->CopyRect(old_rt->m_texture, rt->m_texture, GSVector4i(0, 0, copy_width, copy_height), 0, old_height);
+						g_gs_device->CopyRectPacked(old_rt->m_texture, rt->m_texture, GSVector4i(0, 0, copy_width, copy_height), 0, old_height);
 						rt->m_alpha_rects.Clear();
 						preserve_rt_color = true;
 					}
@@ -5834,14 +5918,17 @@ void GSRendererHW::Draw()
 
 				if (m_using_temp_z)
 				{
-					const int z_width = g_texture_cache->GetTemporaryZ()->GetWidth() / ds->m_scale;
-					const int z_height = g_texture_cache->GetTemporaryZ()->GetHeight() / ds->m_scale;
+					// Compare and allocate in texture pixels; the temp Z must match the stereo-scaled DS.
+					const GSVector2i z_size = g_texture_cache->GetTemporaryZ()->GetSize();
+					const GSVector2i new_z_size = GSTextureCache::ScaleRenderTargetSize(GSVector2i(new_w, new_h), ds->m_scale);
 
-					if (z_width != new_w || z_height != new_h)
+					if (z_size.x != new_z_size.x || z_size.y != new_z_size.y)
 					{
-						if (GSTexture* tex = g_gs_device->CreateDepthStencil(new_w * ds->m_scale, new_h * ds->m_scale, true))
+						if (GSTexture* tex = g_gs_device->CreatePackedDepthStencil(new_z_size.x, new_z_size.y, GSTexture::Format::DepthStencil, true))
 						{
-							g_gs_device->StretchRectAuto(g_texture_cache->GetTemporaryZ(), tex, Nearest);
+							const GSVector4 rect(GSVector4i::loadh(z_size.min(new_z_size)));
+							g_gs_device->StretchRectPacked(g_texture_cache->GetTemporaryZ(), rect / GSVector4(z_size).xyxy(),
+								tex, rect, ShaderConvert::DEPTH_COPY, false);
 							g_texture_cache->InvalidateTemporaryZ();
 							g_texture_cache->SetTemporaryZ(tex);
 						}
@@ -5865,13 +5952,8 @@ void GSRendererHW::Draw()
 
 				if (rt && m_using_temp_z)
 				{
-					const GSLocalMemory::psm_t& z_psm = GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM];
-					const int vertical_offset = ((static_cast<int>(m_cached_ctx.FRAME.Block() - rt->m_TEX0.TBP0) / 32) / std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * frame_psm.pgs.y;
-					const int z_vertical_offset = ((static_cast<int>(m_cached_ctx.ZBUF.Block() - ds->m_TEX0.TBP0) / 32) / std::max(static_cast<int>(ds->m_TEX0.TBW), 1)) * z_psm.pgs.y;
-					const int z_horizontal_offset = ((static_cast<int>(m_cached_ctx.ZBUF.Block() - ds->m_TEX0.TBP0) / 32) % std::max(rt->m_TEX0.TBW, 1U)) * z_psm.pgs.x;
-					const int horizontal_offset = ((static_cast<int>(m_cached_ctx.FRAME.Block() - rt->m_TEX0.TBP0) / 32) % std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * frame_psm.pgs.x;
-				
-					const GSVector4i ds_rect = m_r - GSVector4i(horizontal_offset - z_horizontal_offset, vertical_offset - z_vertical_offset).xyxy();
+					const GSVector4i depth_to_temp = GSVector4i(g_texture_cache->GetTemporaryZInfo().depth_to_temp).xyxy();
+					const GSVector4i ds_rect = m_r - depth_to_temp;
 					ds->UpdateValidity(ds_rect, z_update && (can_update_size || (ds_rect.w <= (resolution.y * 2) && !m_texture_shuffle)));
 					ds->UpdateDrawn(ds_rect, z_update && (can_update_size || (ds_rect.w <= (resolution.y * 2) && !m_texture_shuffle)));
 				}
@@ -5891,7 +5973,7 @@ void GSRendererHW::Draw()
 						const int copy_height = (old_ds->m_texture->GetHeight()) > (ds->m_texture->GetHeight() - old_height) ? (ds->m_texture->GetHeight() - old_height) : old_ds->m_texture->GetHeight();
 						GL_INS("HW: DS double buffer copy from FBP 0x%x, %dx%d => %d,%d", old_ds->m_TEX0.TBP0, copy_width, copy_height, 0, old_height);
 
-						g_gs_device->CopyRect(old_ds->m_texture, ds->m_texture, GSVector4i(0, 0, copy_width, copy_height), 0, old_height);
+						g_gs_device->CopyRectPacked(old_ds->m_texture, ds->m_texture, GSVector4i(0, 0, copy_width, copy_height), 0, old_height);
 						preserve_depth = true;
 					}
 					else
@@ -5926,7 +6008,7 @@ void GSRendererHW::Draw()
 
 				const GSVector4i dRect = GSVector4i(GSVector4(GSVector4i(0, 0, new_size.x, new_size.y)) * rt->m_scale);
 				const GSVector2i old_unscaled = rt->m_unscaled_size;
-				rt->ResizeTexture(new_size.x, new_size.y, false, true, dRect, true);
+				rt->ResizeTexture(new_size.x, new_size.y, false, true, GSVector4i(GSVector4(dRect) * resize_stereo_scale), true);
 
 				if (GSLocalMemory::m_psm[m_cached_ctx.TEX0.PSM].bpp >= 16)
 				{
@@ -6296,14 +6378,11 @@ __ri void GSRendererHW::ApplyDrawEffect(GSTextureCache::Target* rt, GSTextureCac
 		{
 			const int get_next_ctx = m_env.PRIM.CTXT;
 			const GSDrawingContext& next_ctx = m_env.CTXT[get_next_ctx];
-			const int z_vertical_offset = ((static_cast<int>(m_cached_ctx.ZBUF.Block() - ds->m_TEX0.TBP0) / 32) / std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].pgs.y;
-			const int z_horizontal_offset = ((static_cast<int>(m_cached_ctx.ZBUF.Block() - ds->m_TEX0.TBP0) / 32) % std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].pgs.x;
-			const int vertical_offset = ((static_cast<int>(m_cached_ctx.FRAME.Block() - rt->m_TEX0.TBP0) / 32) / std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * frame_psm.pgs.y;
-			const int horizontal_offset = ((static_cast<int>(m_cached_ctx.FRAME.Block() - rt->m_TEX0.TBP0) / 32) % std::max(static_cast<int>(rt->m_TEX0.TBW), 1)) * frame_psm.pgs.x;
+			const GSVector4i depth_to_temp = GSVector4i(g_texture_cache->GetTemporaryZInfo().depth_to_temp).xyxy();
 
 			if (was_written)
 			{
-				const GSVector4i ds_real_rect = real_rect - GSVector4i(horizontal_offset - z_horizontal_offset, vertical_offset - z_vertical_offset).xyxy();
+				const GSVector4i ds_real_rect = real_rect - depth_to_temp;
 				ds->UpdateValidity(ds_real_rect, !z_masked && (can_update_size || (ds_real_rect.w <= (resolution.y * 2) && !m_texture_shuffle)));
 			}
 
@@ -6313,30 +6392,10 @@ __ri void GSRendererHW::ApplyDrawEffect(GSTextureCache::Target* rt, GSTextureCac
 			}
 			else
 			{
-				if (!m_temp_z_full_copy && was_written)
-				{
-					GSVector4i dRect = GSVector4i((z_horizontal_offset + (real_rect.x - horizontal_offset)) * ds->m_scale, (z_vertical_offset + (real_rect.y - vertical_offset)) * ds->m_scale, ((z_horizontal_offset + real_rect.z + (1.0f / ds->m_scale)) - horizontal_offset) * ds->m_scale, (z_vertical_offset + (real_rect.w + (1.0f / ds->m_scale) - vertical_offset)) * ds->m_scale);
-					GSVector4 sRect = GSVector4(
-						(real_rect.x * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetWidth()),
-						static_cast<float>(real_rect.y * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetHeight()),
-						((real_rect.z + (1.0f / ds->m_scale)) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetWidth()),
-						static_cast<float>((real_rect.w + (1.0f / ds->m_scale)) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetHeight()));
-
-					GL_CACHE("HW: RT in RT Z copy back draw %lld z_vert_offset %d rt_vert_offset %d z_horz_offset %d rt_horz_offset %d", s_n, z_vertical_offset, vertical_offset, z_horizontal_offset, horizontal_offset);
-					g_gs_device->StretchRectAuto(g_texture_cache->GetTemporaryZ(), sRect, ds->m_texture, GSVector4(dRect), Nearest);
-				}
-				else if (m_temp_z_full_copy)
-				{
-					GSVector4i dRect = GSVector4i((ds->m_valid.x + z_horizontal_offset) * ds->m_scale, (ds->m_valid.y + z_vertical_offset) * ds->m_scale, (ds->m_valid.z + z_horizontal_offset + (1.0f / ds->m_scale)) * ds->m_scale, (ds->m_valid.w + z_vertical_offset + (1.0f / ds->m_scale)) * ds->m_scale);
-					GSVector4 sRect = GSVector4(
-						((ds->m_valid.x + horizontal_offset) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetWidth()),
-						static_cast<float>((ds->m_valid.y + vertical_offset) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetHeight()),
-						(((ds->m_valid.z + horizontal_offset) + (1.0f / ds->m_scale)) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetWidth()),
-						static_cast<float>((ds->m_valid.w + vertical_offset + (1.0f / ds->m_scale)) * ds->m_scale) / static_cast<float>(g_texture_cache->GetTemporaryZ()->GetHeight()));
-
-					GL_CACHE("HW: RT in RT Z copy back draw %lld z_vert_offset %d z_offset %d", s_n, z_vertical_offset, vertical_offset);
-					g_gs_device->StretchRectAuto(g_texture_cache->GetTemporaryZ(), sRect, ds->m_texture, GSVector4(dRect), Nearest);
-				}
+				if (m_temp_z_full_copy)
+					g_texture_cache->CopyTemporaryZ(ds, ds->m_valid, false);
+				else if (was_written)
+					g_texture_cache->CopyTemporaryZ(ds, real_rect - depth_to_temp, false);
 
 				m_temp_z_full_copy = false;
 			}
@@ -7620,6 +7679,7 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale, 
 	m_conf.vs.tme = m_process_texture;
 	m_conf.vs.fst = PRIM->FST;
 
+	const GSVector2 rtscale_vector = GetStereoScaleVector2(rtscale);
 	float sx, sy, ox2, oy2;
 	const float ox = static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFX));
 	const float oy = static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFY));
@@ -7627,8 +7687,8 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale, 
 	// Do not apply HPO on texture shuffle draws, as the coordinates are already aligned.
 	if ((GSConfig.UserHacks_HalfPixelOffset < GSHalfPixelOffset::Native || m_texture_shuffle) && rtscale > 1.0f)
 	{
-		sx = 2.0f * rtscale / (rtsize.x << 4);
-		sy = 2.0f * rtscale / (rtsize.y << 4);
+		sx = 2.0f * rtscale_vector.x / (rtsize.x << 4);
+		sy = 2.0f * rtscale_vector.y / (rtsize.y << 4);
 		ox2 = -1.0f / rtsize.x;
 		oy2 = -1.0f / rtsize.y;
 		float mod_xy = 0.0f;
@@ -7657,8 +7717,8 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale, 
 
 		if (GSConfig.UserHacks_HalfPixelOffset == GSHalfPixelOffset::NativeWTexOffset)
 		{
-			ox2 = (-1.0f / (unscaled_x * rtscale));
-			oy2 = (-1.0f / (unscaled_y * rtscale));
+			ox2 = (-1.0f / (unscaled_x * rtscale_vector.x));
+			oy2 = (-1.0f / (unscaled_y * rtscale_vector.y));
 
 			// Having the vertex negatively offset is a common thing for copying sprites but this causes problems
 			// when upscaling, so we need to further adjust the offset.
@@ -7796,11 +7856,11 @@ void GSRendererHW::EmulateDither()
 		m_conf.cb_ps.DitherMatrix[3] = GSVector4(DIMX.DM30, DIMX.DM31, DIMX.DM32, DIMX.DM33);
 
 		// Scaled dither (PS_DITHER == 1) indexes the matrix by the render target's native pixel,
-		// so the phase is chosen for the render target's scale, ScaleFactor.z, which is also what
+		// so the phase is chosen for the render target's scale, RenderTargetScale.x, which is also what
 		// the shader divides by. Not ScaleFactor.x: that is the texture's scale, 1 for a texture
 		// read from GS memory, and dithering by it gave textured and untextured draws in one frame
 		// two different patterns.
-		m_conf.cb_ps.DitherPhase = GetDitherPhase(DIMX, m_conf.cb_ps.ScaleFactor.z);
+		m_conf.cb_ps.DitherPhase = GetDitherPhase(DIMX, m_conf.cb_ps.RenderTargetScale.x);
 	}
 	else if (GSConfig.Dithering > 2)
 	{
@@ -10119,11 +10179,28 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt, 
 	HandleTextureHazards(rt, ds, tex, tmm, source_region, target_region, unscaled_size, scale, src_copy);
 
 	// This is used for reading depth sources, so we should go off the source scale.
-	// the Z vector contains line width which will be based on the target draw, where XY are used for source reading.
+	// ScaleFactor layout: XY = ScaledScaleFactor per-axis, ZW = RcpScaleFactor per-axis
 	const float scale_factor = scale;
 	const float scale_rt = rt ? rt->GetScale() : ds->GetScale();
+	GSVector2 stereo_scale = tex->m_target ? GetStereoScaleVector2() : GSVector2(1.0f, 1.0f);
+	GSVector2 target_stereo_scale = GetStereoScaleVector2();
+	if (IsPackedStereoEnabled())
+	{
+		// A copied/merged target can own packed data without a target ancestor.
+		// Feedback may instead leave m_conf.tex null and use the attachment.
+		const GSTexture* source = m_conf.tex ? m_conf.tex : tex->m_texture;
+		const GSVector2 eye_scale = GSVector2(0.5f, 1.0f);
+		stereo_scale = source && source->IsPackedStereo() ? GetStereoScaleVector2() * eye_scale : GSVector2(1.0f, 1.0f);
+		// Screen positions belong to the destination, independently of source ownership.
+		target_stereo_scale = target_stereo_scale * eye_scale;
+	}
+	const float scaled_scale_x = scale_factor * stereo_scale.x * (1.0f / 16.0f);
+	const float scaled_scale_y = scale_factor * stereo_scale.y * (1.0f / 16.0f);
+	const float rcp_scale_x = 1.0f / (scale_rt * (IsPackedStereoEnabled() ? target_stereo_scale.x : stereo_scale.x));
+	const float rcp_scale_y = 1.0f / (scale_rt * (IsPackedStereoEnabled() ? target_stereo_scale.y : stereo_scale.y));
 
-	m_conf.cb_ps.ScaleFactor = GSVector4(scale_factor * (1.0f / 16.0f), 1.0f / scale_factor, scale_rt, 0.0f);
+	m_conf.cb_ps.ScaleFactor = GSVector4(scaled_scale_x, scaled_scale_y, rcp_scale_x, rcp_scale_y);
+	m_conf.cb_ps.RenderTargetScale = GSVector4(rt ? rt->GetScale() : ds->GetScale());
 
 	// Warning fetch the texture PSM format rather than the context format. The latter could have been corrected in the texture cache for depth.
 	//const GSLocalMemory::psm_t &psm = GSLocalMemory::m_psm[m_cached_ctx.TEX0.PSM];
@@ -10344,7 +10421,9 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt, 
 	const int miptw = 1 << tex->m_TEX0.TW;
 	const int mipth = 1 << tex->m_TEX0.TH;
 
-	const GSVector4 WH(static_cast<float>(tw), static_cast<float>(th), miptw * scale, mipth * scale);
+	const GSVector4 WH(static_cast<float>(tw), static_cast<float>(th),
+		miptw * scale * (IsPackedStereoEnabled() ? stereo_scale.x : 1.0f),
+		mipth * scale * (IsPackedStereoEnabled() ? stereo_scale.y : 1.0f));
 
 	// Reduction factor when source is a target and smaller/larger than TW/TH.
 	m_conf.cb_ps.STScale = GSVector2(static_cast<float>(miptw) / static_cast<float>(unscaled_size.x),
@@ -10353,7 +10432,8 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt, 
 	if (target_region)
 	{
 		// Use texelFetch() and clamp. Subtract one because the upper bound is exclusive.
-		m_conf.cb_ps.STRange = GSVector4(tex->GetRegionRect() - GSVector4i::cxpr(0, 0, 1, 1)) * GSVector4(scale);
+		m_conf.cb_ps.STRange = GSVector4(tex->GetRegionRect() - GSVector4i::cxpr(0, 0, 1, 1)) *
+			GSVector4(scale * (IsPackedStereoEnabled() ? stereo_scale.x : 1.0f), scale * (IsPackedStereoEnabled() ? stereo_scale.y : 1.0f)).xyxy();
 		m_conf.ps.region_rect = true;
 	}
 	else if (!tex->m_target)
@@ -10977,8 +11057,7 @@ __ri void GSRendererHW::HandleTextureHazards(const GSTextureCache::Target* rt, c
 	GL_CACHE("HW: Copy size: %dx%d, range: %d,%d -> %d,%d (%dx%d) @ %.1f", copy_size.x, copy_size.y, copy_range.x,
 		copy_range.y, copy_range.z, copy_range.w, copy_range.width(), copy_range.height(), scale);
 
-	const GSVector2i scaled_copy_size = GSVector2i(static_cast<int>(std::ceil(static_cast<float>(copy_size.x) * scale)),
-		static_cast<int>(std::ceil(static_cast<float>(copy_size.y) * scale)));
+	const GSVector2i scaled_copy_size = GSTextureCache::ScaleRenderTargetSize(copy_size, scale);
 
 	// Where the copy will land in src_copy. Worked out before src_copy is fetched, because whether
 	// src_copy needs a clear depends on it. The downscale road fills src_copy its own way below.
@@ -10995,7 +11074,7 @@ __ri void GSRendererHW::HandleTextureHazards(const GSTextureCache::Target* rt, c
 		copy_range = copy_range.rintersect(src_bounds);
 
 		src_rect = GSVector4(copy_range) / GSVector4(src_unscaled_size).xyxy();
-		dst_rect = (GSVector4(copy_range) - GSVector4(offset).xyxy()) * scale;
+		dst_rect = (GSVector4(copy_range) - GSVector4(offset).xyxy()) * GetStereoScaleVector4(scale);
 	}
 
 	// A pooled texture comes back holding whatever its last user left, so a colour copy asks for a
@@ -11016,12 +11095,30 @@ __ri void GSRendererHW::HandleTextureHazards(const GSTextureCache::Target* rt, c
 
 	if (m_downscale_source)
 	{
-		// Can't use box filtering on depth (yet), or fractional scales.
-		if (src_target->m_texture->IsDepthStencil() || std::floor(src_target->GetScale()) != src_target->GetScale())
+
+		// The box shader uses absolute destination pixels as source addresses. Packed
+		// copies need independent source and destination origins for each eye.
+		const bool packed_copy = IsPackedStereoEnabled() && src_target->m_texture->IsPackedStereo();
+		const bool depth = src_target->m_texture->IsDepthStencil();
+		const bool box_filter = !depth && std::floor(src_target->GetScale()) == src_target->GetScale();
+		if (packed_copy || !box_filter)
 		{
-			GSVector4 src_rect = GSVector4(tmm.coverage) / GSVector4(GSVector4i::loadh(src_unscaled_size).zwzw());
-			const GSVector4 dst_rect = GSVector4(tmm.coverage);
-			g_gs_device->StretchRectAuto(src_target->m_texture, src_rect, src_copy.get(), dst_rect, Nearest);
+			GSVector4i rect = tmm.coverage;
+			// The draw's coverage describes GS texels, but bilinear sampling can
+			// also read their neighbours in this native-resolution copy. Include
+			// those texels before resolving either eye, just like the ordinary
+			// downsample and hazard-copy paths. Otherwise scissored strips sample
+			// the cleared border of the temporary texture and acquire dark seams.
+			if (packed_copy)
+				rect += GSVector4i(-1, 1).xxyy();
+			if (packed_copy && target_region)
+				rect += GSVector4i(source_region.GetMinX(), source_region.GetMinY()).xyxy();
+			if (packed_copy)
+				rect = rect.rintersect(src_bounds);
+			const GSVector4 src_rect = GSVector4(rect) / GSVector4(src_unscaled_size).xyxy();
+			const GSVector4 dst_rect = packed_copy ? GSVector4(rect) * GetStereoScaleVector4(scale) : GSVector4(rect);
+			g_gs_device->StretchRectPacked(src_target->m_texture, src_rect, src_copy.get(), dst_rect,
+				depth ? ShaderConvert::DEPTH_COPY : ShaderConvert::COPY, packed_copy && box_filter);
 		}
 		else
 		{
@@ -11042,7 +11139,8 @@ __ri void GSRendererHW::HandleTextureHazards(const GSTextureCache::Target* rt, c
 	}
 	else
 	{
-		g_gs_device->StretchRectAuto(src_target->m_texture, src_rect, src_copy.get(), dst_rect, Nearest);
+		g_gs_device->StretchRectPacked(src_target->m_texture, src_rect, src_copy.get(), dst_rect,
+			src_target->m_texture->IsDepthStencil() ? ShaderConvert::DEPTH_COPY : ShaderConvert::COPY, false);
 	}
 	m_conf.tex = src_copy.get();
 }
@@ -11815,6 +11913,7 @@ static constexpr u32 DRAW_STATE_CANARY = 0x7FA5A5A5u;
 
 __ri bool GSRendererHW::DrawStateEligible(const DATEOptions& date_options)
 {
+	if (GSConfig.StereoMode != GSStereoMode::Off) return false;
 	// Roads that move vertices before the derivation's own stages (the shuffles), or that read state the keys do not
 	// hold (DATE's stencil and chain): these derive in DrawPrims' own order.
 	if (m_state_caps < 0) [[unlikely]]
@@ -11830,6 +11929,7 @@ __ri void GSRendererHW::BeginDrawState(GSTextureCache::Target* rt, GSTextureCach
 	ResetStates();
 
 	m_conf.cb_vs.texture_offset = {};
+	m_conf.instance_count = 1;
 	m_conf.ps.scanmsk = m_draw_env->SCANMSK.MSK;
 	m_conf.rt = rt ? rt->m_texture : nullptr;
 	m_conf.ds = ds ? (m_using_temp_z ? g_texture_cache->GetTemporaryZ() : ds->m_texture) : nullptr;
@@ -12450,7 +12550,15 @@ bool GSRendererHW::DeriveDrawState(GSTextureCache::Target* rt, GSTextureCache::T
 	else
 	{
 		const float scale_factor = rt ? rt->GetScale() : ds->GetScale();
-		m_conf.cb_ps.ScaleFactor = GSVector4(scale_factor * (1.0f / 16.0f), 1.0f / scale_factor, scale_factor, 0.0f);
+		GSVector2 stereo_scale = GetStereoScaleVector2();
+		if (IsPackedStereoEnabled())
+			stereo_scale = stereo_scale * (GSVector2(0.5f, 1.0f));
+		const float scaled_scale_x = scale_factor * stereo_scale.x * (1.0f / 16.0f);
+		const float scaled_scale_y = scale_factor * stereo_scale.y * (1.0f / 16.0f);
+		const float rcp_scale_x = 1.0f / (scale_factor * stereo_scale.x);
+		const float rcp_scale_y = 1.0f / (scale_factor * stereo_scale.y);
+		m_conf.cb_ps.ScaleFactor = GSVector4(scaled_scale_x, scaled_scale_y, rcp_scale_x, rcp_scale_y);
+	m_conf.cb_ps.RenderTargetScale = GSVector4(rt ? rt->GetScale() : ds->GetScale());
 
 		m_conf.ps.tfx = 4;
 	}
@@ -12706,7 +12814,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 
 	// rs
 	const GSVector4i hacked_scissor = m_channel_shuffle ? GSVector4i::cxpr(0, 0, 1024, 1024) : m_context->scissor.in;
-	const GSVector4i scissor(GSVector4i(GSVector4(rtscale) * GSVector4(hacked_scissor)).rintersect(GSVector4i::loadh(rtsize)));
+	const GSVector4i scissor(GSVector4i(GetStereoScaleVector4(rtscale) * GSVector4(hacked_scissor)).rintersect(GSVector4i::loadh(rtsize)));
 
 	m_conf.drawarea = m_channel_shuffle ? scissor : scissor.rintersect(ComputeBoundingBoxRT(rtsize, rtscale));
 
@@ -12716,6 +12824,13 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 
 	m_conf.scissor = (date_options.enabled && !date_options.barrier) ? m_conf.drawarea : scissor;
 
+	GSVector4 stereo_projection_depth = GetStereoProjectionDepth(tex);
+	// Only invert stereo depth within a proven buffer-inversion interval.
+	// Shadow geometry outside that interval keeps its original Z. (AI-assisted)
+	// Other games and partial inversion passes still need proper testing. (AI-assisted)
+	if (m_stereo_inverted_shadow_draw &&
+		(m_conf.colormask.wrgba == 8 || (GSConfig.StereoFixStencilShadows3 && m_conf.colormask.wrgba == 2)))
+		stereo_projection_depth = GSVector4(-1.0f, 16777215.0f, 1.0f, 0.0f);
 	HandleFlatShadedVertices();
 
 	if (!SetupIA(rtscale, vs_scale_x, vs_scale_y, m_channel_shuffle_width != 0, no_rt))
@@ -12742,6 +12857,16 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 
 		g_gs_device->BeginDSAsRT(m_conf.ds, m_conf.drawarea);
 	}
+	m_conf.cb_vs.stereo_params = GSVector4::zero();
+	m_conf.cb_vs.stereo_depth = GSVector4::zero();
+	m_conf.cb_ps.StereoRemap = GSVector4(0.0f, 0.0f, -1.0f, 0.0f);
+	m_conf.cb_ps.StereoClipParams = GSVector4::zero();
+	m_conf.cb_ps.StereoScissorLeft = GSVector4::zero();
+	m_conf.cb_ps.StereoScissorRight = GSVector4::zero();
+	m_conf.cb_ps.StereoDrawLeft = GSVector4::zero();
+	m_conf.cb_ps.StereoDrawRight = GSVector4::zero();
+	m_conf.cb_ps.StereoSource = GSVector4::zero();
+	m_conf.cb_ps.StereoTarget = GSVector4(0, 0, 0, -1);
 	
 	if (GSConfig.SaveHWConfig && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
 	{
@@ -12773,7 +12898,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	// nativeCounterDraws), which moves the edges of what it counts; that stays for devices without the
 	// stencil road. Anything that would add a pass, a barrier or a destination-alpha setup keeps the
 	// full-resolution path.
-	if (!SetupStencilCounterDraw(rt) && GSConfig.UserHacks_NativeCounterDraws && g_gs_device->Features().native_counter_draws && m_conf.ps.colclip_hw &&
+	if (GSConfig.StereoMode == GSStereoMode::Off && !SetupStencilCounterDraw(rt) && GSConfig.UserHacks_NativeCounterDraws && g_gs_device->Features().native_counter_draws && m_conf.ps.colclip_hw &&
 		m_conf.colclip_mode == GSHWDrawConfig::ColClipMode::ConvertAndResolve && rt && rt->GetScale() > 1.0f &&
 		m_conf.destination_alpha == GSHWDrawConfig::DestinationAlphaMode::Off && !m_conf.require_one_barrier &&
 		!m_conf.require_full_barrier && !m_conf.alpha_second_pass.enable && !m_conf.blend_multi_pass.enable &&
@@ -12795,13 +12920,515 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 		if (m_draw_entry != GSDrawRows::StateTable::NONE)
 			g_gs_device->DrawRow(m_conf, m_states.Device(m_draw_entry));
 		else
-			g_gs_device->RenderHW(m_conf);
+		{
+			const u32 draw_bp = m_cached_ctx.FRAME.Block();
+			const u32 draw_fbw = m_cached_ctx.FRAME.FBW;
+			const u32 draw_psm = m_cached_ctx.FRAME.PSM;
+			const GSVector4i draw_rect = m_r;
+
+			auto matches_display = [&](int display_index, const GSRegDISPFB& dispfb) {
+				const GSPCRTCRegs::PCRTCDisplay& display = PCRTCDisplays.PCRTCDisplays[display_index];
+				//			if (!display.enabled)
+				//				return false;
+				if (dispfb.Block() != draw_bp || dispfb.FBW != draw_fbw || dispfb.PSM != draw_psm)
+					return false;
+
+				const GSVector4i display_rect = display.framebufferRect;
+
+				//			if (size_match && origin_match)
+				//			    return true;
+
+				const u32 draw_end = GSLocalMemory::GetUnwrappedEndBlockAddress(draw_bp, draw_fbw, draw_psm, draw_rect);
+				const u32 display_end = GSLocalMemory::GetUnwrappedEndBlockAddress(dispfb.Block(), dispfb.FBW, dispfb.PSM, display_rect);
+				const bool block_overlap = !(draw_end < dispfb.Block() || display_end < draw_bp);
+				return block_overlap;
+			};
+			const GSTexture* fullscreen_target = m_conf.rt ? m_conf.rt : m_conf.ds;
+			const GSVector4i fullscreen_rect = fullscreen_target ? GSVector4i(0, 0, fullscreen_target->GetWidth(), fullscreen_target->GetHeight()) : draw_rect;
+
+			GSVector2i tex_size = GSVector2i(m_vt.m_max.t.x - m_vt.m_min.t.x, m_vt.m_max.t.y - m_vt.m_min.t.y);
+			tex_size.x = std::min(tex_size.x, 1 << m_cached_ctx.TEX0.TW);
+			tex_size.y = std::min(tex_size.y, 1 << m_cached_ctx.TEX0.TH);
+
+
+			//scale_draw > 0;
+
+
+
+			const u32 draw_end = GSLocalMemory::GetUnwrappedEndBlockAddress(m_cached_ctx.FRAME.Block(), m_cached_ctx.FRAME.FBW, m_cached_ctx.FRAME.PSM, m_r);
+			const bool tex_is_rt = m_process_texture && m_cached_ctx.TEX0.TBP0 >= m_cached_ctx.FRAME.Block() &&
+			                       m_cached_ctx.TEX0.TBP0 < draw_end;
+			const float z_range = m_vt.m_max.p.z - m_vt.m_min.p.z;
+
+
+			const bool depth_active = m_cached_ctx.TEST.ZTE && !m_cached_ctx.ZBUF.ZMSK;
+			const bool texture_mapping = PRIM->TME;
+
+
+
+			const bool fbmask_any = m_cached_ctx.FRAME.FBMSK != 0;
+
+			const bool channel_shuffle = m_channel_shuffle;
+			const bool texture_shuffle = m_texture_shuffle;
+			const bool full_screen_shuffle = m_full_screen_shuffle;
+			const bool shader_shuffle = m_conf.ps.shuffle;
+
+			const bool z_test_off = !m_cached_ctx.TEST.ZTE;
+			const bool process_texture = m_process_texture;
+
+
+			const bool in_target_draw = m_in_target_draw;
+			const bool using_temp_z = m_using_temp_z;
+			const bool full_barrier = m_conf.require_full_barrier;
+			const bool fullscreen_draw_area = m_conf.drawarea.eq(fullscreen_rect);
+			const GSLocalMemory::psm_t& tex_psm = GSLocalMemory::m_psm[m_cached_ctx.TEX0.PSM];
+			const bool depth_texture = texture_mapping && tex_psm.depth;
+			const bool mipmap_active = IsMipMapActive();
+			const bool fmv_active = FMVstarted;
+			const bool fmv_sprite = m_vt.m_primclass == GS_SPRITE_CLASS;
+			const bool fmv_texture_mapping = texture_mapping;
+			const bool fmv_process_texture = process_texture;
+			const bool fmv_no_depth_test = z_test_off;
+			const bool fmv_no_fb_mask = !fbmask_any;
+			const bool fmv_no_shuffle = !(channel_shuffle || texture_shuffle || full_screen_shuffle || shader_shuffle);
+			const bool fmv_no_mipmap = !mipmap_active;
+			const bool fmv_ee_upload = HasEEUpload(draw_rect);
+			const bool frame_matches_display_buffer1 = matches_display(0, m_regs->DISP[0].DISPFB);
+			const bool frame_matches_display_buffer2 = matches_display(1, m_regs->DISP[1].DISPFB);
+
+
+
+			// important fix for every game
+			// TODO breaks MGS3 intro movie, cutscene blur, radar background
+			const bool first_fix = m_vt.m_primclass == GS_SPRITE_CLASS &&
+			                       m_primitive_covers_without_gaps == NoGapsType::FullCover && !TextureCoversWithoutGapsNotEqual();
+
+			// fixes for GTA, MGS, Midnight Club 3
+			const bool second_fix = m_conf.ps.rta_source_correction && m_conf.ps.rta_correction && !m_conf.ps.tcc && !m_conf.ps.zfloor && !m_conf.ps.fog;
+
+			// fixes for Black, Bully, Gun, many more
+			// TODO breaks Gun hud a little
+			const bool third_fix = PRIM->FST && !m_conf.ps.adjt && !m_conf.ps.rta_correction && m_conf.ps.no_color1 && m_cached_ctx.TEST.ZTST == ZTST_ALWAYS && m_vt.m_eq.z && !PRIM->FGE
+			                       //								&& (m_cached_ctx.TEX0.TFX == TFX_DECAL || !afail_not_keep);
+			                       && (!PRIM->ABE || !(PRIM->TME && tex_psm.pal > 0));
+
+			// fixes MGS3, Tekken 4, Black, COD2, Killzone, Midnight Club 3
+			// TODO brakes MGS3 gun laster pointer and opening transitions, MGS2 main menu, GTA MC3-DUB and MKA intro FMV, GT4 road reflection in night track
+			const bool fourth_fix = !m_conf.ps.iip && !m_conf.ps.adjs && m_vt.m_primclass == GS_SPRITE_CLASS && m_vt.m_eq.rgba && !PRIM->FGE && m_cached_ctx.ZBUF.ZMSK && m_cached_ctx.FRAME.FBMSK == 0 && (m_conf.ps.no_color || m_conf.ps.no_color1);
+
+			// Game-specific feedback heuristics need proper testing with additional titles. (AI-assisted)
+			const bool fifth_fix = PRIM->FST && !m_conf.ps.adjt && !m_conf.ps.rta_correction && m_conf.ps.blend_mix == 0 && m_conf.ps.no_color1 && m_cached_ctx.ZBUF.ZMSK;
+
+			const bool small_z_range_fix = m_vt.m_max.p.z > 0.0f && z_range <= 0.01f && m_conf.ps.blend_mix == 0 && m_conf.ps.no_color && m_primitive_covers_without_gaps == NoGapsType::FullCover; // TODO research
+			const bool non_positive_z_fix = m_vt.m_max.p.z <= 0.0f && PRIM->FST && !m_conf.ps.adjt && !m_conf.ps.rta_source_correction && !m_conf.ps.iip && m_vt.m_eq.rgba == 0xFFFF && m_conf.ps.tfx != 0;
+			const bool full_cover_fix = GSConfig.StereoDisableCorrectSbsFramebufferSize && !m_conf.scissor.eq(fullscreen_rect); // MGS 3 - need to make this better
+
+			const bool movies_fix_override = process_texture && !tex_is_rt && !in_target_draw && !using_temp_z && !full_barrier && !depth_texture && !mipmap_active && fmv_active && fmv_sprite && fmv_texture_mapping && fmv_process_texture && !fmv_no_depth_test && fmv_no_fb_mask && fmv_no_shuffle && fmv_no_mipmap && !fmv_ee_upload;
+
+			if (GSConfig.StereoMode != GSStereoMode::Off &&
+				((GSConfig.StereoRejectTfxDecal && m_cached_ctx.TEX0.TFX == TFX_DECAL && !m_conf.ps.region_rect) ||
+					(GSConfig.StereoRejectRegionRect && m_conf.ps.region_rect)))
+			{
+				m_last_rt = rt;
+				return;
+			}
+
+			bool safe_master_fix = false;
+			switch (GSConfig.StereoFeedbackLoopFix)
+			{
+				case 0: // Off
+					safe_master_fix = false;
+					break;
+				case 1: // Safe
+					safe_master_fix = !movies_fix_override && (small_z_range_fix || non_positive_z_fix);
+					break;
+				case 2: // Moderate
+					safe_master_fix = !movies_fix_override && (small_z_range_fix || non_positive_z_fix || tex && tex->m_from_target && (first_fix || second_fix || third_fix || fourth_fix || fifth_fix || PRIM->FST && !m_conf.ps.adjt));
+					break;
+				case 3: // Full
+					safe_master_fix = !movies_fix_override && (small_z_range_fix || non_positive_z_fix || full_cover_fix || third_fix || fourth_fix || fifth_fix || tex && tex->m_from_target && (first_fix || second_fix || third_fix || fourth_fix || fifth_fix || PRIM->FST && !m_conf.ps.adjt)); // TODO add m_conf.ps.region_rect option for yakuza
+					break;
+			}
+
+			// Shadow silhouettes are rendered into an offscreen mask before being
+			// projected onto world geometry. Displacing the mask itself distorts the
+			// shadow; material and depth passes must keep their world disparity. (AI-assisted)
+			// Other games' mask-generation pipelines still need proper testing. (AI-assisted)
+			const bool alternate_shadow_mask = m_vt.m_primclass == GS_TRIANGLE_CLASS &&
+			                                   !m_process_texture && !PRIM->ABE && m_conf.rt && m_conf.colormask.wa &&
+			                                   m_cached_ctx.TEST.DATE && m_cached_ctx.TEST.ZTE && m_cached_ctx.TEST.ZTST == ZTST_ALWAYS &&
+			                                   m_cached_ctx.ZBUF.ZMSK && !m_conf.depth.zwe &&
+			                                   !frame_matches_display_buffer1 && !frame_matches_display_buffer2;
+
+			const bool fullscreen_sprite = tex_is_rt || (m_conf.drawarea.eq(fullscreen_rect) && m_conf.ps.blend_mix != 0);
+			const bool constant_color = m_vt.m_eq.rgba == 0xFFFF;
+			const bool stereo_enabled = GSConfig.StereoMode != GSStereoMode::Off && !safe_master_fix &&
+			                            (!GSConfig.StereoRequireRtaCorrection || !m_conf.ps.rta_correction) &&
+			                            (!GSConfig.StereoFixStencilShadows1 || !(m_vt.m_eq.q && !m_vt.m_eq.z && depth_active)) &&
+			                            (!GSConfig.StereoFixStencilShadows2 || !alternate_shadow_mask);
+
+			if (stereo_enabled)
+			{
+				const bool ui_top_layer = m_vt.m_max.p.z > 9000000.0f;
+				const bool ui_detection_threshold = m_vt.m_max.p.z > m_stereo_ui_detect_threshold_cutoff;
+
+				const bool ui_advanced_detect = ui_detection_threshold && (m_conf.ps.blend_mix != 0 && m_vt.m_eq.z
+																			  //					|| PRIM->FST && !PRIM->FGE && m_vt.m_eq.z
+				                                                              || m_cached_ctx.TEST.ZTST == ZTST_ALWAYS && m_cached_ctx.TEST.ZTST != ZTST_GEQUAL && m_cached_ctx.TEST.ZTST != ZTST_GREATER || !PRIM->FST && !PRIM->FGE && m_conf.ps.rta_correction && (m_cached_ctx.TEST.ZTST == ZTST_ALWAYS && m_cached_ctx.TEST.ZTST != ZTST_GEQUAL && m_cached_ctx.TEST.ZTST != ZTST_GREATER && m_vt.m_eq.z // almost all default UI
+																																																																			 //									 && !m_conf.ps.rta_source_correction // remove buffer effect in GTA
+				                                                                                                                                                                                                                                                             && m_vt.m_eq.q && m_conf.ps.blend_c == 0 // remove glares in GTA and DMC buffer effects, moon in gta lcs
+				                                                                                                                                                                                                                                                         || m_vt.m_eq.z && m_conf.ps.iip == 0)); // adds map in gta 3
+				//									 || m_vt.m_eq.z && (!m_cached_ctx.ZBUF.ZMSK || !m_conf.ps.iip || !m_conf.ps.automatic_lod));
+
+				//		const bool ui_experimantal1 = !PRIM->FGE && m_cached_ctx.TEST.ZTST != ZTST_ALWAYS && m_vt.m_eq.z && !(m_cached_ctx.TEST.ZTST != ZTST_GEQUAL && m_cached_ctx.TEST.ZTST != ZTST_GREATER);
+				//		const bool ui_experimantal1 = m_vt.m_eq.z && !PRIM->FST && (!m_conf.ps.fog);
+				//		const bool ui_experimantal2 = m_vt.m_eq.q && !PRIM->FST && (!m_conf.ps.fog);
+				//		const bool ui_experimantal1 = m_vt.m_eq.z == 1;
+				//		const bool ui_experimantal2 = m_vt.m_max.p.z > 0.0f && z_range <= 0.01f;
+
+				// if m_vt.m_max.p.z > 0.0f    fix black/white overlays
+				//const bool texture_mapping = PRIM->TME; // TODO add more options like this!!
+				// PRIM->FST && !m_conf.ps.adjt GT4 MGS3 ui fix
+
+				bool ui_detect;
+				switch (GSConfig.StereoUiDetectMode)
+				{
+					default:
+					case 0: // Off
+						ui_detect = false;
+						break;
+					case 1: // Safe
+						ui_detect = ui_detection_threshold && z_range <= 0.01f;
+						break;
+					case 2: // Advanced
+						ui_detect = ui_detection_threshold && ui_advanced_detect;
+						break;
+					case 3: // Unsafe
+						ui_detect = ui_detection_threshold;
+						break;
+				}
+
+				ui_detect |= GSConfig.StereoRejectZTestAlways && m_cached_ctx.TEST.ZTST == ZTST_ALWAYS || // moves clouds in gta 3, moves moon map is broken in gta lcs
+				             GSConfig.StereoStencilRequireZTestGequal && m_cached_ctx.TEST.ZTST != ZTST_GEQUAL && m_cached_ctx.TEST.ZTST != ZTST_GREATER || // moves clouds in gta 3, moves moon map is broken in gta lcs
+				             GSConfig.StereoRequireZVaries && m_vt.m_eq.z || // moves some lens flares and collectables glow in gta 3, moves moon in gta lcs
+				             GSConfig.StereoRejectFixedQ && m_vt.m_eq.q || // moves a lot of lens flares in gta 3, moves moon AND LENS FLARES in gta lcs
+				             GSConfig.StereoUiDetectSkyDepth && m_vt.m_max.p.z < 2.0f ||
+				             GSConfig.StereoUiDetectFst && PRIM->FST ||
+				             // sometimes fixes sky (both sometimes fixes mgs 3):
+				             GSConfig.StereoUiDetectFullscreenDrawArea && fullscreen_draw_area || // affects only menu background in gta 3
+				             GSConfig.StereoUiDetectFullscreenSprite && fullscreen_sprite; // fixes gt4
+
+				//						      && ui_experimantal1 || // m_vt.m_eq.z && !PRIM->FST && (!m_conf.ps.fog);   moves some lens flares in gta 3, moves moon AND LENS FLARES in gta lcs
+				//						      && ui_experimantal2 || // m_vt.m_eq.q && !PRIM->FST && (!m_conf.ps.fog)   moves a lot of lens flares in gta 3, moves moon AND LENS FLARES in gta lcs
+
+				bool sbs_remap_fix = false;
+				switch (GSConfig.StereoSbsRemapFix)
+				{
+					case 0: // Off
+						sbs_remap_fix = false;
+						break;
+					case 1: // Safe
+						sbs_remap_fix = !movies_fix_override && tex && tex->m_from_target &&
+						                (m_conf.ps.rta_source_correction && (!m_conf.ps.zfloor || !m_conf.ps.tcc && !m_conf.ps.automatic_lod) || !m_conf.ps.iip && !m_conf.ps.adjs || PRIM->FST && !m_conf.ps.adjt);
+						break;
+					case 2: // Moderate
+						sbs_remap_fix = !movies_fix_override && tex && tex->m_from_target &&
+						                (m_conf.ps.rta_source_correction && (!m_conf.ps.zfloor || !m_conf.ps.tcc && !m_conf.ps.automatic_lod) || !m_conf.ps.iip && !m_conf.ps.adjs || PRIM->FST && !m_conf.ps.adjt || first_fix || second_fix || third_fix || fourth_fix || fifth_fix);
+						break;
+					case 3: // Full
+						sbs_remap_fix = tex && tex->m_from_target;
+						break;
+				}
+
+				if (sbs_remap_fix)
+				{
+					const float forced_eye = GSConfig.StereoSbsRemapMono ? 0.0f : -1.0f;
+					m_conf.cb_ps.StereoRemap = GSVector4(1.0f, 0.0f, forced_eye, 0.0f);
+					ui_detect = false;
+				}
+				else
+				{
+					m_conf.cb_ps.StereoRemap = GSVector4(0.0f, 0.0f, -1.0f, 0.0f);
+				}
+
+				const bool increase_depth = GSConfig.StereoUiSecondLayerSelector1 && m_conf.drawarea.eq(fullscreen_rect) || GSConfig.StereoUiSecondLayerSelector2 && m_cached_ctx.TEST.ZTST != ZTST_ALWAYS && m_vt.m_eq.z && m_vt.m_eq.q || GSConfig.StereoUiSecondLayerSelector3 && m_conf.ps.blend_mix == 0 || GSConfig.StereoUiSecondLayerSelector4 && m_conf.ps.no_color1 && m_conf.ps.blend_mix != 0 || GSConfig.StereoUiSecondLayerSelector5 && (m_cached_ctx.TEST.ZTST != ZTST_GEQUAL && m_cached_ctx.TEST.ZTST != ZTST_GREATER) && m_vt.m_eq.z && (!m_cached_ctx.ZBUF.ZMSK || !m_conf.ps.iip || !m_conf.ps.automatic_lod);
+
+				float ui_depth = std::min(GSConfig.StereoSeparation, GSConfig.StereoUiDepth + (increase_depth ? GSConfig.StereoUiSecondLayerDepth : 0.0f) - (ui_top_layer ? 0.5f : 0.0f));
+
+				if (GSConfig.StereoSkyFix && !ui_detect && m_vt.m_max.p.z > 882000 && (m_conf.ps.fog && constant_color && (m_conf.ps.blend_b != 0 || m_conf.ps.blend_d != 0) || fullscreen_draw_area) || GSConfig.StereoCloseDepthFix && !ui_detect && m_vt.m_max.p.z < 2.0f)
+				{
+					ui_detect = true;
+					ui_depth = GSConfig.StereoSeparation;
+				}
+
+				float separation;
+				if (!ui_detect)
+					m_conf.cb_vs.stereo_depth = stereo_projection_depth;
+				if (sbs_remap_fix && m_cached_ctx.TEST.ZTST != ZTST_GEQUAL && m_cached_ctx.TEST.ZTST != ZTST_GREATER)
+				{
+					separation = 0.000000001f;
+				}
+				else
+				{
+					separation = ui_detect ? 0.01f : (GSConfig.StereoSeparation + 0.000001f) * 0.001f;
+				}
+
+				const float convergence = ui_detect ? 1.0f : GSConfig.StereoConvergence * GSConfig.StereoConvergence * 50.0f;
+				const float screen_depth = ui_detect ? ui_depth * 100.0f : GSConfig.StereoCloseDepthFix ? 1.0f :
+				                                                                                          0.0f;
+				const int dominant_mode = static_cast<int>(GSConfig.StereoDominantEye);
+
+				if (IsPackedStereoEnabled())
+				{
+					SubmitPackedDraw(tex, separation, convergence, screen_depth);
+					return;
+				}
+
+				{
+					const float mode = static_cast<float>(1 + dominant_mode);
+					m_conf.instance_count = 2;
+					m_conf.cb_vs.stereo_params = GSVector4(separation, convergence, screen_depth, mode);
+
+					const GSVector4i original_scissor = m_conf.scissor;
+					const GSVector4i original_drawarea = m_conf.drawarea;
+					const GSTexture* stereo_target = m_conf.rt ? m_conf.rt : m_conf.ds;
+					GSVector4i left_scissor = original_scissor;
+					GSVector4i right_scissor = original_scissor;
+					GSVector4i left_drawarea = original_drawarea;
+					GSVector4i right_drawarea = original_drawarea;
+
+					{
+						const int eye_width = stereo_target ? (stereo_target->GetWidth() / 2) : (original_scissor.width() / 2);
+						left_scissor.x = original_scissor.x / 2;
+						left_scissor.z = original_scissor.z / 2;
+						right_scissor.x = left_scissor.x + eye_width;
+						right_scissor.z = left_scissor.z + eye_width;
+
+						left_drawarea.x = original_drawarea.x / 2;
+						left_drawarea.z = original_drawarea.z / 2;
+						right_drawarea.x = left_drawarea.x + eye_width;
+						right_drawarea.z = left_drawarea.z + eye_width;
+					}
+
+					m_conf.scissor = left_scissor.runion(right_scissor);
+					m_conf.drawarea = left_drawarea.runion(right_drawarea);
+					m_conf.cb_ps.StereoClipParams = GSVector4(1.0f, 1.0f, 0.0f, 0.0f); // TODO fix 2nd and 3rd param
+					m_conf.cb_ps.StereoScissorLeft = GSVector4(static_cast<float>(left_scissor.x), static_cast<float>(left_scissor.y), static_cast<float>(left_scissor.z), static_cast<float>(left_scissor.w));
+					m_conf.cb_ps.StereoScissorRight = GSVector4(static_cast<float>(right_scissor.x), static_cast<float>(right_scissor.y), static_cast<float>(right_scissor.z), static_cast<float>(right_scissor.w));
+					m_conf.cb_ps.StereoDrawLeft = GSVector4(static_cast<float>(left_drawarea.x), static_cast<float>(left_drawarea.y), static_cast<float>(left_drawarea.z), static_cast<float>(left_drawarea.w));
+					m_conf.cb_ps.StereoDrawRight = GSVector4(static_cast<float>(right_drawarea.x), static_cast<float>(right_drawarea.y), static_cast<float>(right_drawarea.z), static_cast<float>(right_drawarea.w));
+					if (GSConfig.SaveHWConfig && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
+						GSHWDrawConfig::DumpConfig(GetDrawDumpPath("%05d_hwconfig.txt", s_n), m_conf);
+					g_gs_device->RenderHW(m_conf);
+				}
+			}
+			else
+			{
+				m_conf.instance_count = 1;
+				// A mono policy still needs a complete image in each atlas eye.
+				if (IsPackedStereoEnabled() && (GSConfig.StereoRequireRtaCorrection || GSConfig.StereoFixStencilShadows1 || GSConfig.StereoFixStencilShadows2))
+					SubmitPackedDraw(tex, 0.0f, 0.0f, 0.0f, true);
+				else
+					g_gs_device->RenderHW(m_conf);
+			}
+		}
 	}
 	else
+	{
 		m_last_rt = rt;
+	}
 
 	if (g_gs_device->IsDSInRTActive())
 		g_gs_device->EndDSAsRT();
+}
+
+GSStereoProjection::Key GSRendererHW::GetStereoProjectionKey() const
+{
+	const GSVector4i& scissor = m_context->scissor.in;
+	return {m_context->ZBUF.Block(), m_context->ZBUF.PSM, m_context->FRAME.FBW,
+		{scissor.x, scissor.y, scissor.z, scissor.w}};
+}
+
+GSVector4 GSRendererHW::GetStereoProjectionDepth(GSTextureCache::Source* tex)
+{
+	if (!GSConfig.StereoProjectionDepth || GSConfig.StereoMode == GSStereoMode::Off)
+		return GSVector4::zero();
+
+	const GSStereoProjection::Key key = GetStereoProjectionKey();
+	// Screen-image copies already contain disparity and cannot train the scene.
+	// A varying-Q mesh can still use a target-backed material (including textures
+	// converted by GS draws), so framebuffer provenance alone is not a rejection.
+	const bool screen_image = tex && tex->IsFromTarget() &&
+		(PRIM->FST || m_vt.m_eq.q || m_conf.ps.tex_is_fb);
+	// Depth-only and alpha-mask passes must move with their color geometry;
+	// different disparity corrupts later depth/coverage tests. (AI-assisted)
+	// Other games' depth-prepass pipelines still need proper testing. (AI-assisted)
+	const bool has_output = m_conf.colormask.wrgba || m_conf.depth.zwe ||
+	                        (m_conf.alpha_second_pass.enable && (m_conf.alpha_second_pass.colormask.wrgba || m_conf.alpha_second_pass.depth.zwe));
+	if (m_vt.m_primclass != GS_TRIANGLE_CLASS || !m_cached_ctx.DepthRead() || m_vt.m_eq.z ||
+		m_channel_shuffle || m_texture_shuffle || m_conf.ps.channel ||
+		!has_output || screen_image)
+	{
+		m_stereo_projection.Invalidate(key);
+		return GSVector4::zero();
+	}
+
+	std::optional<GSStereoProjection::Transform> transform;
+	if (PRIM->TME && !PRIM->FST)
+	{
+		std::array<GSStereoProjection::Sample, 64> samples;
+		const u32 count = std::min<u32>(m_index->tail, samples.size());
+		for (u32 i = 0; i < count; i++)
+		{
+			const u32 index = count > 1 ? static_cast<u32>(static_cast<u64>(i) * (m_index->tail - 1) / (count - 1)) : 0;
+			const GSVertex& v = m_vertex->buff[m_index->buff[index]];
+			samples[i] = {v.RGBAQ.Q, static_cast<double>(v.XYZ.Z)};
+		}
+		transform = m_stereo_projection.Resolve(key, std::span(samples.data(), count));
+	}
+	else
+	{
+		// Untextured material/fog passes and fixed-UV companions retain the last
+		// proven mapping for this depth target, until a clear or unrelated draw.
+		transform = m_stereo_projection.Inherit(key);
+	}
+	return transform ? GSVector4(transform->scale, transform->bias, transform->use_q ? 2.0f : 1.0f, 0.0f) : GSVector4::zero();
+}
+
+bool GSRendererHW::IsPackedScreenVisibilityMask() const
+{
+	// Visibility queries clear alpha, then depth-test the same rectangles at
+	// another Z. Later image reduction reads their original screen coordinates.
+	// Moving these two layers by their individual Z values corrupts the query.
+	if (m_vt.m_primclass != GS_SPRITE_CLASS || PRIM->TME || !m_conf.rt || !m_conf.ds ||
+		m_conf.depth.zwe || m_conf.depth.ztst <= ZTST_ALWAYS || !m_conf.colormask.wa ||
+		m_vt.m_eq.z || m_index->tail < 4 || (m_index->tail % 4) != 0)
+		return false;
+	// RGB must remain unchanged, either through masking or destination blending.
+	if ((m_conf.colormask.wrgba & 0x7) && !(PRIM->ABE && m_context->ALPHA.IsCd()))
+		return false;
+
+	const u32 half = m_index->tail / 2;
+	for (u32 i = 0; i < half; i += 2)
+	{
+		const GSVertex& a0 = m_vertex->buff[m_index->buff[i]];
+		const GSVertex& a1 = m_vertex->buff[m_index->buff[i + 1]];
+		const GSVertex& b0 = m_vertex->buff[m_index->buff[i + half]];
+		const GSVertex& b1 = m_vertex->buff[m_index->buff[i + half + 1]];
+		if (a0.XYZ.X != b0.XYZ.X || a0.XYZ.Y != b0.XYZ.Y ||
+			a1.XYZ.X != b1.XYZ.X || a1.XYZ.Y != b1.XYZ.Y ||
+			a0.XYZ.Z != a1.XYZ.Z || b0.XYZ.Z != b1.XYZ.Z || a1.XYZ.Z == b1.XYZ.Z ||
+			a0.RGBAQ.A != a1.RGBAQ.A || b0.RGBAQ.A != b1.RGBAQ.A ||
+			((a1.RGBAQ.A == 0) == (b1.RGBAQ.A == 0)))
+			return false;
+	}
+	return true;
+}
+
+bool GSRendererHW::IsPackedScreenVisibilityRGBMask() const
+{
+	// Some visibility queries submit their clear and depth-test rectangles as
+	// separate draws, then reduce RGB/alpha to a single fixed-UV lookup. Both
+	// rectangles must stay at their original screen coordinates; their different
+	// Z values control the test, not stereo placement (including UI placement).
+	if (m_vt.m_primclass != GS_SPRITE_CLASS || PRIM->TME || PRIM->ABE ||
+		!m_conf.rt || m_conf.colormask.wrgba != 0xf || m_conf.depth.zwe ||
+		!m_cached_ctx.TEST.ZTE || !m_cached_ctx.ZBUF.ZMSK ||
+		m_cached_ctx.TEST.ATE || m_cached_ctx.TEST.DATE ||
+		!m_vt.m_eq.z || m_index->tail != 2)
+		return false;
+
+	const GSVertex& a = m_vertex->buff[m_index->buff[0]];
+	const GSVertex& b = m_vertex->buff[m_index->buff[1]];
+	const u32 color = b.RGBAQ.U32[0];
+	if (a.RGBAQ.U32[0] != color)
+		return false;
+
+	// The unconditional black clear may have no depth attachment. The white
+	// visibility probe must retain an actual scene depth test.
+	return (color == 0 && m_cached_ctx.TEST.ZTST == ZTST_ALWAYS) ||
+		(color == 0xffffffff && m_conf.ds && m_conf.depth.ztst >= ZTST_GEQUAL);
+}
+
+void GSRendererHW::SubmitPackedDraw(GSTextureCache::Source* tex, float separation,
+	float convergence, float screen_depth, bool mono)
+{
+	GSTexture* target = m_conf.rt ? m_conf.rt : m_conf.ds;
+	if (!IsPackedStereoEnabled() || !target || !target->IsPackedStereo())
+	{
+		g_gs_device->RenderHW(m_conf);
+		return;
+	}
+	GSTexture* source_image = m_conf.tex ? m_conf.tex : (tex ? tex->m_texture : nullptr);
+	const bool source_packed = source_image && source_image->IsPackedStereo();
+	// Conversions can yield a mono/native source while retaining framebuffer
+	// provenance. Disparity policy must not depend on its current storage format.
+	const bool framebuffer_source = source_packed || (tex && tex->IsFromTarget());
+	const bool sprite = m_vt.m_primclass == GS_SPRITE_CLASS;
+	const bool cover = m_r.eq(m_context->scissor.in) ||
+		m_primitive_covers_without_gaps == NoGapsType::FullCover;
+	const bool data_operation = m_channel_shuffle || m_texture_shuffle || m_conf.ps.channel != 0;
+	// Breaks several polygons in NFS Most Wanted, car lights in NFS Carbon,
+	// and the DMC3 sword trail. Fixes GTA smoke glow and far-away objects, places
+	// reflections at the correct depth in Onimusha and God of War, and fixes
+	// Shadow of the Colossus water.
+	bool image_effect = false;
+	if (GSConfig.StereoPackedEffectDepthFix && framebuffer_source)
+	{
+		// Framebuffer images already contain each eye's disparity. Preserve world
+		// depth for fixed-UV and varying-Q meshes, except explicit data operations.
+		const bool preserve_mesh_depth = m_vt.m_primclass == GS_TRIANGLE_CLASS && !m_vt.m_eq.z &&
+			(PRIM->FST || !m_vt.m_eq.q);
+		image_effect = data_operation || !preserve_mesh_depth;
+	}
+	const bool overlay = GSConfig.StereoPackedMonoFullscreen && cover && sprite;
+	const bool visibility_mask = IsPackedScreenVisibilityMask() || IsPackedScreenVisibilityRGBMask();
+	if (mono || image_effect || overlay || visibility_mask)
+	{
+		m_conf.cb_vs.stereo_depth = GSVector4::zero();
+		separation = 0.0f;
+		convergence = 0.0f;
+		screen_depth = 0.0f;
+	}
+	// Normalized and screen-position reads and eye clamping are intrinsic to
+	// packed sources. Only integer/depth/region remapping remains optional.
+	const unsigned flags = 1u | 4u | 8u |
+		(GSConfig.StereoPackedIntegerReads ? 2u : 0u) |
+		(m_cached_ctx.CLAMP.WMS == CLAMP_REPEAT ? 16u : 0u) |
+		(m_cached_ctx.CLAMP.WMT == CLAMP_REPEAT ? 32u : 0u);
+	m_conf.cb_ps.StereoSource = source_packed ?
+		GSVector4(static_cast<float>(source_image->GetWidth()), static_cast<float>(source_image->GetHeight()),
+			static_cast<float>(source_image->GetPackedStereoAxis()), static_cast<float>(flags)) : GSVector4::zero();
+	m_conf.cb_ps.StereoTarget = GSVector4(static_cast<float>(target->GetWidth()), static_cast<float>(target->GetHeight()),
+		static_cast<float>(target->GetPackedStereoAxis()), 0.0f);
+	// Retain the selected source eye for packed remaps without compressing native sources. (AI-assisted)
+	// Picture-in-picture effects across games still need proper testing. (AI-assisted)
+	if (!source_packed)
+		m_conf.cb_ps.StereoRemap = GSVector4(0, 0, -1, 0);
+
+	const unsigned dominant = static_cast<unsigned>(GSConfig.StereoDominantEye);
+	const GSHWDrawConfig logical = m_conf;
+	const GSVector4i left_scissor(target->PackedStereoPixels(GSVector4(logical.scissor), 0));
+	const GSVector4i right_scissor(target->PackedStereoPixels(GSVector4(logical.scissor), 1));
+	const GSVector4i left_draw(target->PackedStereoPixels(GSVector4(logical.drawarea), 0));
+	const GSVector4i right_draw(target->PackedStereoPixels(GSVector4(logical.drawarea), 1));
+	{
+		m_conf.instance_count = 2;
+		m_conf.cb_vs.stereo_params = GSVector4(separation, convergence, screen_depth,
+			static_cast<float>(1 + dominant));
+		m_conf.scissor = left_scissor.runion(right_scissor);
+		m_conf.drawarea = left_draw.runion(right_draw);
+		m_conf.cb_ps.StereoClipParams = GSVector4(1.0f, 1.0f, 0.0f, 0.0f);
+		m_conf.cb_ps.StereoScissorLeft = GSVector4(left_scissor);
+		m_conf.cb_ps.StereoScissorRight = GSVector4(right_scissor);
+		// Dump the final stereo uniforms, including policies which suppress depth.
+		if (GSConfig.SaveHWConfig && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
+			GSHWDrawConfig::DumpConfig(GetDrawDumpPath("%05d_hwconfig.txt", s_n), m_conf);
+		g_gs_device->RenderHW(m_conf);
+		const GSVector4i colclip_area = m_conf.colclip_update_area;
+		m_conf = logical;
+		m_conf.colclip_update_area = colclip_area;
+	}
 }
 
 // If the EE uploaded a new CLUT since the last draw, use that.
@@ -14348,6 +14975,7 @@ GSHWDrawConfig& GSRendererHW::BeginHLEHardwareDraw(
 	config.nverts = static_cast<u32>(std::size(vertices));
 	config.nindices = static_cast<u32>(std::size(indices));
 	config.indices_per_prim = 3;
+	config.instance_count = 1;
 	config.drawlist = nullptr;
 	config.scissor = rt_or_ds->GetRect();
 	config.drawarea = config.scissor;
@@ -14377,12 +15005,21 @@ GSHWDrawConfig& GSRendererHW::BeginHLEHardwareDraw(
 		const GSVector2i texsize = tex->GetSize();
 		config.cb_ps.WH = GSVector4(static_cast<float>(texsize.x) / tex_scale,
 			static_cast<float>(texsize.y) / tex_scale, static_cast<float>(texsize.x), static_cast<float>(texsize.y));
+		if (IsPackedStereoEnabled() && tex->IsPackedStereo())
+		{
+			const GSVector2 gs_scale = GetStereoScaleVector2(tex_scale);
+			config.cb_ps.WH.x = static_cast<float>(texsize.x) / gs_scale.x;
+			config.cb_ps.WH.y = static_cast<float>(texsize.y) / gs_scale.y;
+			config.cb_ps.WH.z *= 0.5f;
+			config.cb_ps.WH.w *= 1.0f;
+		}
 		config.cb_ps.STScale = GSVector2(1.0f);
 		config.cb_vs.texture_scale = GSVector2((1.0f / 16.0f) / config.cb_ps.WH.x, (1.0f / 16.0f) / config.cb_ps.WH.y);
 	}
 
 	const GSVector2i rtsize = rt_or_ds->GetSize();
-	config.cb_vs.vertex_scale = GSVector2(2.0f * rt_scale / (rtsize.x << 4), 2.0f * rt_scale / (rtsize.y << 4));
+	const GSVector2 rt_scale_vector = GetStereoScaleVector2(rt_scale);
+	config.cb_vs.vertex_scale = GSVector2(2.0f * rt_scale_vector.x / (rtsize.x << 4), 2.0f * rt_scale_vector.y / (rtsize.y << 4));
 	config.cb_vs.vertex_offset = GSVector2(-1.0f / rtsize.x + 1.0f, -1.0f / rtsize.y + 1.0f);
 
 	return config;
@@ -14465,7 +15102,15 @@ void GSRendererHW::EndHLEHardwareDraw(bool force_copy_on_hazard /* = false */)
 			}
 
 			const GSVector4i copy_rect = config.drawarea.rintersect(src->GetRect());
+			if (IsPackedStereoEnabled() && src->IsPackedStereo())
+			{
+				// This is a physical snapshot. Both eyes may be sampled by an HLE
+				// conversion, including texels outside its destination rectangle.
+				g_gs_device->CopyRect(src, copy, src->GetRect(), 0, 0);
+			}
+			else
 			g_gs_device->CopyRect(src, copy, copy_rect - copy_rect.xyxy(), copy_rect.x, copy_rect.y);
+			copy->SetPackedStereoAxis(src->GetPackedStereoAxis());
 			config.tex = copy;
 		}
 	}
@@ -14478,6 +15123,9 @@ void GSRendererHW::EndHLEHardwareDraw(bool force_copy_on_hazard /* = false */)
 
 	m_blend_carry.valid = false; // submitted outside the chain
 	config.road = DecideDrawRoad(config, g_gs_device->Features());
+	if (IsPackedStereoEnabled())
+		SubmitPackedDraw(nullptr, 0.0f, 0.0f, 0.0f, true);
+	else
 	g_gs_device->RenderHW(m_conf);
 
 	if (copy)

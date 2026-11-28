@@ -1609,34 +1609,50 @@ bool GSDevice12::CheckFeatures(const u32& vendor_id)
 
 void GSDevice12::DrawPrimitive()
 {
+	DrawPrimitive(1);
+}
+
+void GSDevice12::DrawPrimitive(u32 instance_count)
+{
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
-	GetCommandList().list4->DrawInstanced(m_vertex.count, 1, m_vertex.start, 0);
+	GetCommandList().list4->DrawInstanced(m_vertex.count, instance_count, m_vertex.start, 0);
 }
 
 void GSDevice12::DrawIndexedPrimitive()
 {
-	DrawIndexedPrimitive(0, m_index.count);
+	DrawIndexedPrimitive(1);
+}
+
+void GSDevice12::DrawIndexedPrimitive(u32 instance_count)
+{
+	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	GetCommandList().list4->DrawIndexedInstanced(m_index.count, instance_count, m_index.start, m_vertex.start, 0);
 }
 
 void GSDevice12::DrawIndexedPrimitive(int offset, int count)
 {
-	pxAssert(offset + count <= (int)m_index.count);
-	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
-	GetCommandList().list4->DrawIndexedInstanced(count, 1, m_index.start + offset, m_vertex.start, 0);
+	DrawIndexedPrimitive(offset, count, 1);
 }
 
-void GSDevice12::DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion)
+void GSDevice12::DrawIndexedPrimitive(int offset, int count, u32 instance_count)
+{
+	pxAssert(offset + count <= (int)m_index.count);
+	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	GetCommandList().list4->DrawIndexedInstanced(count, instance_count, m_index.start + offset, m_vertex.start, 0);
+}
+
+void GSDevice12::DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion, u32 instance_count)
 {
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
 	if (vs_indexing)
 	{
 		SetVSPushConstants(m_vertex.start, m_index.start + offset);
-		GetCommandList().list4->DrawInstanced(count * vs_indexing_expansion, 1, 0, 0);
+		GetCommandList().list4->DrawInstanced(count * vs_indexing_expansion, instance_count, 0, 0);
 	}
 	else
 	{
 		SetVSPushConstants(m_vertex.start);
-		GetCommandList().list4->DrawIndexedInstanced(count, 1, m_index.start + offset, 0, 0);
+		GetCommandList().list4->DrawIndexedInstanced(count, instance_count, m_index.start + offset, 0, 0);
 	}
 }
 
@@ -1646,11 +1662,11 @@ void GSDevice12::Draw(const GSHWDrawConfig& config, int offset, int count)
 	{
 		const bool vs_indexing = config.vs.UseVSExpandIndexBuffer();
 		const u32 vs_indexing_expansion = GetExpansionFactor(config.vs.expand);
-		DrawIndexedPrimitiveVSExpand(offset, count, vs_indexing, vs_indexing_expansion);
+		DrawIndexedPrimitiveVSExpand(offset, count, vs_indexing, vs_indexing_expansion, config.instance_count);
 	}
 	else
 	{
-		DrawIndexedPrimitive(offset, count);
+		DrawIndexedPrimitive(offset, count, config.instance_count);
 	}
 }
 
@@ -2211,7 +2227,10 @@ void GSDevice12::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex, 
 			D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS, GSVector4::unorm8(c));
 		SetUtilityRootSignature();
 		SetPipeline(GetConvertPipeline(ShaderConvert::COPY));
-		DrawStretchRect(sRect[1], PMODE.SLBG ? dRect[2] : dRect[1], dsize);
+		DrawMergeRect(sTex[1], sRect[1], dTex, PMODE.SLBG ? dRect[2] : dRect[1], filter,
+			[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+				DrawStretchRect(src_rect, dst_rect, dsize);
+			});
 		if (top_band[1].enabled)
 			DrawStretchRect(top_band[1].src, top_band[1].dst, dsize);
 		dTex->SetState(GSTexture::State::Dirty);
@@ -2234,7 +2253,10 @@ void GSDevice12::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex, 
 		{
 			SetUtilityRootSignature();
 			SetPipeline(GetConvertPipeline(ShaderConvert::YUV));
-			DrawStretchRect(full_r, dRect[2], fbsize);
+			DrawMergeRect(dTex, full_r, sTex[2], dRect[2], filter,
+				[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+					DrawStretchRect(src_rect, dst_rect, fbsize);
+				});
 		}
 		EndRenderPass();
 
@@ -2269,7 +2291,10 @@ void GSDevice12::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex, 
 		SetUtilityRootSignature();
 		SetUtilityTexture(sTex[0], sampler);
 		SetPipeline(m_merge[PMODE.MMOD].get());
-		DrawStretchRect(sRect[0], dRect[0], dTex->GetSize());
+		DrawMergeRect(sTex[0], sRect[0], dTex, dRect[0], filter,
+			[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+				DrawStretchRect(src_rect, dst_rect, dsize);
+			});
 		if (top_band[0].enabled)
 			DrawStretchRect(top_band[0].src, top_band[0].dst, dTex->GetSize());
 	}
@@ -2283,7 +2308,10 @@ void GSDevice12::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex, 
 		OMSetRenderTargets(sTex[2], nullptr, nullptr, fbarea);
 		BeginRenderPass(
 			D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE, D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE);
-		DrawStretchRect(full_r, dRect[2], dsize);
+		DrawMergeRect(dTex, full_r, sTex[2], dRect[2], filter,
+			[&](const GSVector4& src_rect, const GSVector4& dst_rect) {
+				DrawStretchRect(src_rect, dst_rect, dTex->IsPackedStereo() ? fbsize : dsize);
+			});
 	}
 
 	EndRenderPass();

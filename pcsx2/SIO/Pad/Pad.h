@@ -65,6 +65,7 @@ namespace Pad
 
 	// Sets the specified bind on a controller to the specified pressure (normalized to 0..1).
 	void SetControllerState(u32 controller, u32 bind, float value);
+	void ClearInputState();
 
 	// Resets all input binds on a controller to their default state.
 	void ResetControllerInputs(u32 controller);

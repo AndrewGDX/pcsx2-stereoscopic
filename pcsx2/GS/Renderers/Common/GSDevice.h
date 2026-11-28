@@ -1136,6 +1136,8 @@ struct alignas(16) GSHWDrawConfig
 		GSVector2 point_size;
 		u32 max_depth;
 		float line_aa1_width;
+		GSVector4 stereo_params;
+		GSVector4 stereo_depth;
 		__fi VSConstantBuffer()
 		{
 			memset(static_cast<void*>(this), 0, sizeof(*this));
@@ -1229,6 +1231,7 @@ struct alignas(16) GSHWDrawConfig
 		/// mask's native line all read z, because a texture from GS memory is at scale 1 whatever
 		/// the target is.
 		GSVector4 ScaleFactor;
+		GSVector4 RenderTargetScale;
 		float LineCovScale;
 		/// PS_SUBSTITUTE_ALPHA: the alpha byte becomes (a & SubstituteAlphaKeep) |
 		/// SubstituteAlphaValue, which is the masked write's own (a & ~M) | (known & M) with the
@@ -1248,6 +1251,14 @@ struct alignas(16) GSHWDrawConfig
 		/// zero on an axis that does not minify. z is the render target's scale. See
 		/// GSNativeTexelGridPolicy.h.
 		GSVector4 NativeTexelGrid;
+		GSVector4 StereoRemap;
+		GSVector4 StereoClipParams;
+		GSVector4 StereoScissorLeft;
+		GSVector4 StereoScissorRight;
+		GSVector4 StereoDrawLeft;
+		GSVector4 StereoDrawRight;
+		GSVector4 StereoSource; // physical source size, packed axis, sampling flags
+		GSVector4 StereoTarget; // physical target size, packed axis, forced eye (-1 = instance)
 
 		__fi PSConstantBuffer()
 		{
@@ -1373,6 +1384,7 @@ struct alignas(16) GSHWDrawConfig
 	u32 indices_per_prim;  ///< Number of indices that make up one primitive
 	u32 logic_op_split;    ///< With colormask.logic_op set: the indices before this one take that op, the rest the opposite (GSAlphaBitLogicOp.h). 0 = one op for the whole draw.
 	u8 date_copy;          ///< GSAlphaBitLogicOp::DateCopy: 1 = a Stencil DATE draw that may reuse the stencil copy left by the previous one in the same render pass, and leaves it true.
+	u32 instance_count;    ///< Number of instances to draw
 	const std::vector<size_t>* drawlist;          ///< For reducing barriers on sprites
 	const std::vector<GSVector4i>* drawlist_bbox; ///< For RT copy when barriers not available.
 	GSVector4i scissor; ///< Scissor rect
@@ -1839,6 +1851,26 @@ protected:
 	virtual GSTexture* CreateSurface(GSTexture::Usage usage, int width, int height, int levels, GSTexture::Format format) = 0;
 
 	virtual void DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex, GSVector4* dRect, const MergeTopBand* top_band, const GSRegPMODE& PMODE, const GSRegEXTBUF& EXTBUF, u32 c, const Filter filter) = 0;
+	// A cropped display window must be read from the same region of each eye.
+	template <typename Draw>
+	static void DrawMergeRect(const GSTexture* src, const GSVector4& src_rect, const GSTexture* dst, const GSVector4& dst_rect,
+		Filter filter, Draw draw)
+	{
+		const GSPackedStereo::Axis axis = dst->GetPackedStereoAxis();
+		const bool same_layout = axis == src->GetPackedStereoAxis();
+		const bool whole_axis = axis == GSPackedStereo::Axis::Horizontal ?
+			src_rect.x == 0.0f && src_rect.z == 1.0f && dst_rect.x == 0.0f && dst_rect.z == dst->GetWidth() :
+			src_rect.y == 0.0f && src_rect.w == 1.0f && dst_rect.y == 0.0f && dst_rect.w == dst->GetHeight();
+		if (same_layout && (axis == GSPackedStereo::Axis::None || (whole_axis && filter == Nearest)))
+		{
+			draw(src_rect, dst_rect);
+			return;
+		}
+
+		const unsigned count = dst->IsPackedStereo() ? 2 : 1;
+		for (unsigned eye = 0; eye < count; eye++)
+			draw(src->PackedStereoUV(src_rect, eye, filter == Biln), dst->PackedStereoPixels(dst_rect, eye));
+	}
 	virtual void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect, ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) = 0;
 	virtual void DoFXAA(GSTexture* sTex, GSTexture* dTex) = 0;
 	virtual void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) = 0;
@@ -1957,6 +1989,8 @@ protected:
 	virtual void DoBeginDSAsRT(GSTexture* ds, const GSVector4i& drawarea);
 	virtual PresentResult DoBeginPresent(bool frame_skip) = 0;
 
+	void DoStretchRectPacked(GSTexture* src, const GSVector4& sr, GSTexture* dst, const GSVector4& dr,
+		GSHWDrawConfig::ColorMaskSelector mask, ShaderConvertSelector shader, bool linear);
 public:
 	GSDevice();
 	virtual ~GSDevice();
@@ -2251,6 +2285,16 @@ public:
 	GSTexture* CreateCompatible(GSTexture* tex, bool clear = true, bool prefer_reuse = true);
 	GSTexture* CreateCompatible(GSTexture* tex, const GSVector2i& size, bool clear = true, bool prefer_reuse = true);
 	GSTexture* CreateCompatible(GSTexture* tex, int w, int h, bool clear = true, bool prefer_reuse = true);
+	GSTexture* CreatePackedRenderTarget(int w, int h, GSTexture::Format format, bool clear = true, bool prefer_reuse = true);
+	GSTexture* CreatePackedDepthStencil(int w, int h, GSTexture::Format format, bool clear = true, bool prefer_reuse = true);
+	void StretchRectPacked(GSTexture* src, const GSVector4& sr, GSTexture* dst, const GSVector4& dr,
+		ShaderConvertSelector shader = ShaderConvert::COPY, bool linear = true);
+	void StretchRectPacked(GSTexture* src, GSTexture* dst, const GSVector4& dr,
+		ShaderConvertSelector shader = ShaderConvert::COPY, bool linear = true);
+	void StretchRectPacked(GSTexture* src, const GSVector4& sr, GSTexture* dst, const GSVector4& dr,
+		bool red, bool green, bool blue, bool alpha, ShaderConvertSelector shader = ShaderConvert::COPY);
+	void DrawMultiStretchRectsPacked(const MultiStretchRect* rects, u32 count, GSTexture* dst, ShaderConvertSelector shader = ShaderConvert::COPY);
+	void CopyRectPacked(GSTexture* src, GSTexture* dst, const GSVector4i& r, u32 x, u32 y);
 
 	virtual std::unique_ptr<GSDownloadTexture> CreateDownloadTexture(u32 width, u32 height, GSTexture::Format format) = 0;
 

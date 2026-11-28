@@ -25,6 +25,8 @@ layout(std140, set = 0, binding = 0) uniform cb0
 	vec2 PointSize;
 	uint MaxDepth;
 	float LineAA1Width;
+	vec4 StereoParams;
+	vec4 StereoDepth;
 };
 
 layout(location = 0) out VSOutput
@@ -37,6 +39,8 @@ layout(location = 0) out VSOutput
 	#else
 		flat vec4 c;
 	#endif
+	noperspective vec2 stereo_pos;
+	flat float stereo_eye;
 
 	float inv_cov; // We use the inverse to make it simpler to interpolate.
 	flat uint interior; // 1 for triangle interior; 0 for edge;
@@ -66,6 +70,32 @@ void main()
 	gl_Position.xy = gl_Position.xy * vec2(VertexScale.x, -VertexScale.y) - vec2(VertexOffset.x, -VertexOffset.y);
 	gl_Position.z *= exp2(-32.0f);		// integer->float depth
 	gl_Position.y = -gl_Position.y;
+
+	// Apply stereoscopic 3D offset if enabled
+	// Based on Nvidia 3D Vision Automatic Best Practices Guide
+	// Formula: pos.x += separation * (pos.w - convergence)
+	int stereo_mode = int(StereoParams.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((gl_InstanceIndex & 1) != 0 ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float stereo_z = StereoDepth.z > 0.5f ?
+			(StereoDepth.z > 1.5f ? a_q : float(a_z)) * StereoDepth.x + StereoDepth.y : float(z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
+		gl_Position.x += clamp(eye_sep * min(depth, 1.0f), -0.2f, 0.2f);
+
+		gl_Position.x *= 0.5f;
+		gl_Position.x += eye_sign * 0.5f;
+	}
+
+	vsOut.stereo_pos = gl_Position.xy;
+	vsOut.stereo_eye = (stereo_mode > 0) ? ((gl_InstanceIndex & 1) != 0 ? 1.0f : -1.0f) : 0.0f;
 
 #if GPU_PROFILE_MALI
 	// Mali HW bug (PPSSPP EQUAL_WZ_CORRUPTS_DEPTH): clip-space z == w corrupts the
@@ -175,6 +205,29 @@ ProcessedVertex load_vertex(uint index)
 	vtx.p.xy = vtx.p.xy * vec2(VertexScale.x, -VertexScale.y) - vec2(VertexOffset.x, -VertexOffset.y);
 	vtx.p.z *= exp2(-32.0f);		// integer->float depth
 	vtx.p.y = -vtx.p.y;
+
+	// Apply stereoscopic 3D offset if enabled (same as main vertex shader)
+	int stereo_mode = int(StereoParams.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((gl_InstanceIndex & 1) != 0 ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float stereo_z = StereoDepth.z > 0.5f ?
+			(StereoDepth.z > 1.5f ? a_q : float(a_z)) * StereoDepth.x + StereoDepth.y : float(z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
+		vtx.p.x += clamp(eye_sep * min(depth, 1.0f), -0.2f, 0.2f);
+
+		{
+			vtx.p.x *= 0.5f;
+			vtx.p.x += eye_sign * 0.5f;
+		}
+	}
 
 	#if VS_TME
 		vec2 uv = a_uv - TextureOffset;
@@ -535,6 +588,11 @@ void main()
 	vsOut.t = vtx.t;
 	vsOut.ti = vtx.ti;
 	vsOut.c = vtx.c;
+	{
+		int stereo_mode = int(StereoParams.w + 0.5f);
+		vsOut.stereo_pos = vtx.p.xy;
+		vsOut.stereo_eye = (stereo_mode > 0) ? ((gl_InstanceIndex & 1) != 0 ? 1.0f : -1.0f) : 0.0f;
+	}
 }
 
 #endif // VS_EXPAND
@@ -695,15 +753,25 @@ layout(std140, set = 0, binding = 1) uniform cb1
 	vec2 TC_OffsetHack;
 	vec2 STScale;
 	mat4 DitherMatrix;
-	float ScaledScaleFactor;
-	float RcpScaleFactor;
+	vec2 ScaledScaleFactor;
+	vec2 RcpScaleFactor;
 	float RtScaleFactor; // the render target's scale; ScaledScaleFactor is the texture's
 	float _pad1_cb1;
+	float _pad2_cb1;
+	float _pad3_cb1;
 	float LineCovScale;
 	uint SubstituteAlphaKeep;
 	uint SubstituteAlphaValue;
 	uint DitherPhase;
 	vec4 NativeTexelGrid;
+	vec4 StereoRemap;
+	vec4 StereoClipParams;
+	vec4 StereoScissorLeft;
+	vec4 StereoScissorRight;
+	vec4 StereoDrawLeft;
+	vec4 StereoDrawRight;
+	vec4 StereoSource;
+	vec4 StereoTarget;
 };
 
 layout(location = 0) in VSOutput
@@ -715,6 +783,8 @@ layout(location = 0) in VSOutput
 	#else
 		flat vec4 c;
 	#endif
+	noperspective vec2 stereo_pos;
+	flat float stereo_eye;
 	float inv_cov; // We use the inverse to make it simpler to interpolate.
 	flat uint interior; // 1 for triangle interior; 0 for edge;
 } vsIn;
@@ -790,6 +860,65 @@ layout(depth_less) out float gl_FragDepth;
 #endif
 
 #if NEEDS_TEX
+
+// All packed shader reads use explicit eye-local or screen coordinates.
+float packed_eye()
+{
+    return (vsIn.stereo_eye > 0.0 ? 1.0 : 0.0);
+}
+
+vec2 packed_origin(vec4 image, bool source)
+{
+    // Mono remapping selects the source eye only; screen coordinates still belong to the destination eye. (AI-assisted)
+    float eye = (source && StereoRemap.x > 0.5 && StereoRemap.z >= 0.0) ? StereoRemap.z : packed_eye();
+    return vec2(eye * image.x * 0.5, 0.0);
+}
+
+ivec2 packed_texel(ivec2 p, bool screen_position)
+{
+    uint flags = uint(StereoSource.w);
+    if (StereoSource.z < 0.5 || (flags & (screen_position ? 8u : 2u)) == 0u)
+        return p;
+    vec2 origin = packed_origin(StereoSource, true);
+    vec2 extent = StereoSource.xy * (vec2(0.5, 1.0));
+    vec2 local = vec2(p);
+    if (screen_position)
+        local -= packed_origin(StereoTarget, false);
+    vec2 physical = local + origin;
+    if ((flags & 4u) != 0u)
+        physical = clamp(physical, origin, max(origin, origin + extent - vec2(1.0, 1.0)));
+    return ivec2(physical);
+}
+
+vec2 packed_clamp_uv(vec2 uv)
+{
+    if (StereoSource.z > 0.5 && (uint(StereoSource.w) & 4u) != 0u)
+    {
+        vec2 extent = vec2(0.5, 1.0);
+        vec2 origin = packed_origin(StereoSource, true) / StereoSource.xy;
+        vec2 half_texel = vec2(0.5, 0.5) / StereoSource.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
+}
+
+vec2 packed_uv(vec2 uv)
+{
+    uint flags = uint(StereoSource.w);
+    if (StereoSource.z < 0.5 || (flags & 1u) == 0u)
+        return uv;
+    if ((flags & 16u) != 0u) uv.x = fract(uv.x);
+    if ((flags & 32u) != 0u) uv.y = fract(uv.y);
+    vec2 extent = vec2(0.5, 1.0);
+    vec2 origin = packed_origin(StereoSource, true) / StereoSource.xy;
+    uv = uv * extent + origin;
+    if ((flags & 4u) != 0u)
+    {
+        vec2 half_texel = vec2(0.5, 0.5) / StereoSource.xy;
+        uv = clamp(uv, origin + half_texel, max(origin + half_texel, origin + extent - half_texel));
+    }
+    return uv;
+}
 
 #if (PS_AUTOMATIC_LOD != 1) && (PS_MANUAL_LOD == 1)
 float manual_lod(float uv_w)
@@ -943,7 +1072,7 @@ vec4 sample_c_af(vec2 uv, float uv_w)
 		for (int i = 0; i < aniso_ratio; i++)
 		{
 			vec2 d = -aniso_line + (0.5f + i) * segment;	
-			vec2 uv_sample = uv + d;
+			vec2 uv_sample = packed_clamp_uv(uv + d);
 			vec4 sample_colour = textureLod(Texture, uv_sample, lod);
 			num += sample_colour;
 		}
@@ -959,7 +1088,7 @@ vec4 sample_c(vec2 uv)
 #if PS_TEX_IS_FB
 	return sample_from_rt();
 #elif PS_REGION_RECT
-	return texelFetch(Texture, ivec2(uv), 0);
+	return texelFetch(Texture, packed_texel(ivec2(uv), false), 0);
 #else
 
 #if !PS_ADJS && !PS_ADJT
@@ -976,6 +1105,19 @@ vec4 sample_c(vec2 uv)
 		uv.y = uv.y * STScale.y;
 	#endif
 #endif
+
+	if (StereoSource.z > 0.5)
+		uv = packed_uv(uv);
+	else
+	{
+	bool use_forced_eye = (StereoRemap.z >= 0.0f);
+	if (StereoRemap.x > 0.5f && (use_forced_eye || vsIn.stereo_eye != 0.0f))
+	{
+		float eye_index = use_forced_eye ? StereoRemap.z : (vsIn.stereo_eye > 0.0f ? 1.0f : 0.0f);
+		uv.x = uv.x * 0.5f + eye_index * 0.5f;
+		}
+
+	}
 
 #if PS_ANISOTROPIC_FILTERING > 1
 	return sample_c_af(uv, vsIn.t.w);
@@ -1139,7 +1281,7 @@ uint fetch_raw_depth(ivec2 xy)
 #if PS_TEX_IS_FB
 	vec4 col = sample_from_rt();
 #else
-	vec4 col = texelFetch(Texture, xy, 0);
+	vec4 col = texelFetch(Texture, packed_texel(xy, true), 0);
 #endif
 	return uint(col.r * exp2(32.0f));
 }
@@ -1149,7 +1291,7 @@ vec4 fetch_raw_color(ivec2 xy)
 #if PS_TEX_IS_FB
 	return sample_from_rt();
 #else
-	return texelFetch(Texture, xy, 0);
+	return texelFetch(Texture, packed_texel(xy, true), 0);
 #endif
 }
 
@@ -1158,7 +1300,7 @@ vec4 fetch_c(ivec2 uv)
 #if PS_TEX_IS_FB
 	return sample_from_rt();
 #else
-	return texelFetch(Texture, uv, 0);
+	return texelFetch(Texture, packed_texel(uv, false), 0);
 #endif
 }
 
@@ -1208,7 +1350,7 @@ ivec2 clamp_wrap_uv_depth(ivec2 uv)
 
 vec4 sample_depth(vec2 st, ivec2 pos)
 {
-	vec2 uv_f = vec2(clamp_wrap_uv_depth(ivec2(st))) * vec2(ScaledScaleFactor);
+	vec2 uv_f = vec2(clamp_wrap_uv_depth(ivec2(st))) * ScaledScaleFactor;
 
 	#if PS_REGION_RECT == 1
 		uv_f = clamp(uv_f + STRange.xy, STRange.xy, STRange.zw);
@@ -1909,6 +2051,27 @@ layout(early_fragment_tests) in;
 
 void main()
 {
+	if (vsIn.stereo_eye != 0.0f)
+	{
+		if (StereoClipParams.x > 0.5f)
+		{
+			vec2 frag = gl_FragCoord.xy;
+			vec4 sc = (vsIn.stereo_eye > 0.0f) ? StereoScissorRight : StereoScissorLeft;
+			vec4 da = (vsIn.stereo_eye > 0.0f) ? StereoDrawRight : StereoDrawLeft;
+			if (StereoClipParams.y > 0.5f && (frag.x < sc.x || frag.y < sc.y || frag.x >= sc.z || frag.y >= sc.w))
+				discard;
+			if (StereoClipParams.z > 0.5f && (frag.x < da.x || frag.y < da.y || frag.x >= da.z || frag.y >= da.w))
+				discard;
+		}
+		else
+		{
+			{
+				if ((vsIn.stereo_eye < 0.0f && vsIn.stereo_pos.x > 0.0f) ||
+					(vsIn.stereo_eye > 0.0f && vsIn.stereo_pos.x < 0.0f))
+					discard;
+			}
+		}
+	}
 	float input_z = gl_FragCoord.z;
 
 	// Must floor before depth testing.
