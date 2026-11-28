@@ -44,6 +44,7 @@
 #include "GSDumpReplayer.h"
 #include "ImGui/ImGuiManager.h"
 #include "ImGui/StereoscopyOverlay.h"
+#include "ImGui/StereoscopyInputCapture.h"
 #include "ImGui/ImGuiOverlays.h"
 #include "common/Path.h"
 #include "common/MemorySettingsInterface.h"
@@ -1313,6 +1314,7 @@ Java_kr_co_iefriends_pcsx2_NativeApp_setPadVibration(JNIEnv *env, jclass clazz,
 // use-after-free the controller being replaced. Uncontended on the input thread
 // (all input is serial on the UI thread) except for the brief enablePad2 window.
 static std::mutex s_pad_mutex;
+static StereoscopyInputCapture s_android_pad_capture;
 // Direct Android HID events bypass InputManager's active-key tracking.
 static std::vector<std::pair<u32, u32>> s_android_usb_held_keys;
 static std::vector<std::pair<u32, u32>> s_android_usb_suppressed_keys;
@@ -1818,9 +1820,6 @@ static void ApplyPadButtonOnCPU(u32 port, jint p_key, jint p_range, jboolean p_k
     // Held for the USB mirror too, not only the pad: a settings change can swap the USB device
     // out from under it (ApplyUsbPortsToRunningVM).
     std::lock_guard<std::mutex> lk(s_pad_mutex);
-    static bool held[8][256] = {};
-    static bool suppressed[8][256] = {};
-    static bool captured_previous = false;
     if (port >= 8 || p_key < 0 || p_key >= 256) return;
     const bool was_open = StereoscopyOverlay::IsOpen();
     const bool digital = p_key < 110 || p_key > 123;
@@ -1836,22 +1835,14 @@ static void ApplyPadButtonOnCPU(u32 port, jint p_key, jint p_range, jboolean p_k
         StereoscopyOverlay::OnPadInput(generic, state, 0xA0000000ull + p_key);
     }
     const bool open = StereoscopyOverlay::IsOpen();
-    if (open && !captured_previous) {
-        for (size_t player = 0; player < 8; player++)
-            for (size_t key = 0; key < 256; key++) suppressed[player][key] |= held[player][key];
+    const auto capture = s_android_pad_capture.Observe(port, p_key, state, digital, was_open, open);
+    if (capture.began) {
         Pad::ClearInputState();
         for (u32 player = 0; player < 2; player++)
             for (s32 bind : s_usb_generic_binds[player])
                 if (bind >= 0) USB::SetDeviceBindValue(player, static_cast<u32>(bind), 0.0f);
     }
-    captured_previous = open;
-    held[port][p_key] = state > 0.0f;
-    if (was_open || open) {
-        suppressed[port][p_key] = digital && state > 0.0f;
-        return;
-    }
-    if (state == 0.0f || !digital) suppressed[port][p_key] = false;
-    if (suppressed[port][p_key]) return;
+    if (capture.consume) return;
     // Mirror to an attached USB device when this button has a generic equivalent (see
     // RebuildUsbGenericBinds). Harmless when nothing is attached — the table is all -1.
     if (port <= 1)
@@ -4015,6 +4006,15 @@ void Host::PumpMessagesOnCPUThread() {
 
     for (auto& function : queue)
         function();
+    {
+        std::lock_guard lock(s_pad_mutex);
+        if (s_android_pad_capture.SetOpen(StereoscopyOverlay::IsOpen())) {
+            Pad::ClearInputState();
+            for (u32 player = 0; player < 2; player++)
+                for (s32 bind : s_usb_generic_binds[player])
+                    if (bind >= 0) USB::SetDeviceBindValue(player, static_cast<u32>(bind), 0.0f);
+        }
+    }
     // Release keys held before a menu/hotkey opened the stereo overlay.
     if (StereoscopyOverlay::IsOpen()) {
         std::lock_guard lock(s_pad_mutex);
@@ -4024,6 +4024,12 @@ void Host::PumpMessagesOnCPUThread() {
                 USB::SetDeviceBindValue(key.first, key.second, 0.0f);
             }
         }
+    }
+    if (!VMManager::HasValidVM()) {
+        s_android_pad_capture.Reset();
+        std::lock_guard lock(s_pad_mutex);
+        s_android_usb_held_keys.clear();
+        s_android_usb_suppressed_keys.clear();
     }
     StereoscopyOverlay::Update();
 }

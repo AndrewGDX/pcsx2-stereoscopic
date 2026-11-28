@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0+
 #include "GS/Renderers/Common/GSPackedStereo.h"
+#include "ImGui/StereoscopyInputCapture.h"
 #include <gtest/gtest.h>
 
 TEST(PackedStereo, EyeRectanglesPreserveFlipsAndStayInsideTheirEye)
@@ -27,4 +28,42 @@ TEST(PackedStereo, MonoGeometryIsUnchanged)
 	EXPECT_FLOAT_EQ(rect.y, 20);
 	EXPECT_FLOAT_EQ(rect.z, 30);
 	EXPECT_FLOAT_EQ(rect.w, 40);
+}
+
+TEST(StereoDirectInput, HeldButtonsNeedReleaseAfterOverlayCloses)
+{
+	StereoscopyInputCapture capture;
+	EXPECT_FALSE(capture.Observe(0, 96, 1, true, false, false).consume);
+	EXPECT_TRUE(capture.Observe(0, 19, 1, true, false, true).began);
+	EXPECT_TRUE(capture.Observe(0, 97, 1, true, true, false).consume);
+	EXPECT_TRUE(capture.Observe(0, 96, 1, true, false, false).consume);
+	EXPECT_FALSE(capture.Observe(0, 96, 0, true, false, false).consume);
+	EXPECT_FALSE(capture.Observe(0, 96, 1, true, false, false).consume);
+}
+
+TEST(StereoDirectInput, AnalogMotionResumesWithoutExactZero)
+{
+	StereoscopyInputCapture capture;
+	EXPECT_TRUE(capture.Observe(0, 110, 0.7f, false, false, true).consume);
+	EXPECT_TRUE(capture.Observe(0, 97, 1, true, true, false).consume);
+	EXPECT_FALSE(capture.Observe(0, 110, 0.2f, false, false, false).consume);
+}
+
+TEST(StereoDirectInput, VmResetDropsStaleCaptureAndInvalidInputIsConsumed)
+{
+	StereoscopyInputCapture capture;
+	capture.Observe(0, 96, 1, true, true, true);
+	capture.Reset();
+	EXPECT_FALSE(capture.Observe(0, 96, 1, true, false, false).consume);
+	EXPECT_TRUE(capture.Observe(8, 256, 1, true, false, false).consume);
+}
+
+TEST(StereoDirectInput, MenuOpeningAndClosingWithoutPadEventsStillCapturesHeldButtons)
+{
+	StereoscopyInputCapture capture;
+	capture.Observe(0, 96, 1, true, false, false);
+	EXPECT_TRUE(capture.SetOpen(true));
+	EXPECT_FALSE(capture.SetOpen(false));
+	EXPECT_TRUE(capture.Observe(0, 96, 1, true, false, false).consume);
+	EXPECT_FALSE(capture.Observe(0, 96, 0, true, false, false).consume);
 }

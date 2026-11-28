@@ -1210,6 +1210,7 @@ set(pcsx2ImGuiHeaders
 	ImGui/ImGuiManager.h
 	ImGui/ImGuiOverlays.h
 	ImGui/OnScreenKeyboardModel.h
+	ImGui/StereoscopyInputCapture.h
 	ImGui/StereoscopyOverlay.h
 )
 
