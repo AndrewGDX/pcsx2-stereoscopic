@@ -3517,6 +3517,14 @@ open class MainActivityRuntime : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (nativeReady.value && eState.value != EmuState.STOPPED && event.isCtrlPressed && event.isShiftPressed &&
+            (event.keyCode == KeyEvent.KEYCODE_F1 || event.keyCode == KeyEvent.KEYCODE_F2)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (event.keyCode == KeyEvent.KEYCODE_F1) NativeApp.toggleStereoscopyOverlay()
+                else NativeApp.cycleStereoConvergence()
+            }
+            return true
+        }
         // Before anything can consume it: whether the pad is driving the menus decides whether
         // selection highlights show at all.
         com.armsx2.ui.common.PadInput.onKey(event)
@@ -4088,6 +4096,14 @@ open class MainActivityRuntime : ComponentActivity() {
                 }
                 ControllerMappings.SysHotkey.GYRO_RECENTER -> {
                     if (down && event.repeatCount == 0) recenterGyro()
+                    return true
+                }
+                ControllerMappings.SysHotkey.STEREO_OVERLAY -> {
+                    if (down && event.repeatCount == 0) NativeApp.toggleStereoscopyOverlay()
+                    return true
+                }
+                ControllerMappings.SysHotkey.STEREO_CONVERGENCE -> {
+                    if (down && event.repeatCount == 0) NativeApp.cycleStereoConvergence()
                     return true
                 }
                 ControllerMappings.SysHotkey.TOGGLE_KEYBOARD -> {
@@ -5914,6 +5930,8 @@ open class MainActivityRuntime : ComponentActivity() {
             ControllerMappings.SysHotkey.SLOW_DOWN -> toggleSlowDown()
             ControllerMappings.SysHotkey.TOGGLE_OSD -> hotkeyToast(InGameOverlay.cycleOsd())
             ControllerMappings.SysHotkey.TOGGLE_KEYBOARD -> toggleSoftKeyboard()
+            ControllerMappings.SysHotkey.STEREO_OVERLAY -> NativeApp.toggleStereoscopyOverlay()
+            ControllerMappings.SysHotkey.STEREO_CONVERGENCE -> NativeApp.cycleStereoConvergence()
             ControllerMappings.SysHotkey.DISPLAY_REFRESH -> cycleDisplayRefresh()
             ControllerMappings.SysHotkey.SECOND_SCREEN -> toggleSecondScreen()
             ControllerMappings.SysHotkey.PREV_SLOT -> cycleSaveSlot(-1)
@@ -6227,6 +6245,7 @@ open class MainActivityRuntime : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (nativeReady.value) NativeApp.closeStereoscopyOverlay()
         // Take the second-display panel down with the app. A Presentation is not torn down by the
         // activity stopping, so it otherwise stayed on the external screen while the user was off
         // doing something else (reported).

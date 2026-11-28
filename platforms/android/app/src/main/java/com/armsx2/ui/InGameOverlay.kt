@@ -189,6 +189,7 @@ object InGameOverlay {
     }
 
     fun open() {
+        if (MainActivityRuntime.nativeReady.value) NativeApp.closeStereoscopyOverlay()
         if (WindowImpl.overlayVisible.value) return
         // getPauseGameSerial() formats as "SLUS-21621 (A422BB13)", but GameInfo.settingsKey — what
         // every other reader and writer keys on — is the BARE serial. Used raw, this stored

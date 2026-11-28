@@ -60,6 +60,7 @@ object ConfigStore {
     private const val BACKUP_FILENAME = "armsx2-settings.json"
     private fun keyForGame(serial: String) = "config.game.$serial"
 
+    @Synchronized
     fun loadGlobal(): Settings {
         val raw = MainActivityRuntime.prefs.getString(KEY_GLOBAL, null)
         var parsed = if (raw != null) {
@@ -184,6 +185,7 @@ object ConfigStore {
         return coerce(all["upscaleFloat"]) ?: coerce(all["upscale"])
     }
 
+    @Synchronized
     fun saveGlobal(s: Settings) {
         MainActivityRuntime.prefs.edit { putString(KEY_GLOBAL, s.toJson().toString()) }
         writeBackupMirror()
@@ -376,6 +378,7 @@ object ConfigStore {
     }
 
     /** Load the sparse per-game override blob, or null if there are none. */
+    @Synchronized
     fun loadOverrides(serial: String): JSONObject? {
         val raw = MainActivityRuntime.prefs.getString(keyForGame(serial), null) ?: return null
         return try {
@@ -385,11 +388,13 @@ object ConfigStore {
         }
     }
 
+    @Synchronized
     fun saveOverrides(serial: String, overrides: JSONObject) {
         MainActivityRuntime.prefs.edit { putString(keyForGame(serial), overrides.toString()) }
         writeBackupMirror()
     }
 
+    @Synchronized
     fun clearOverrides(serial: String) {
         MainActivityRuntime.prefs.edit { remove(keyForGame(serial)) }
         writeBackupMirror()

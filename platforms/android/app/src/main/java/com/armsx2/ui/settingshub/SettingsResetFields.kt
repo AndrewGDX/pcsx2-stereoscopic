@@ -49,6 +49,7 @@ internal val SETTINGS_CATEGORY_FIELDS: Map<SettingsCategory, List<String>> = map
         "shadeBoostSaturation", "shaderChainEnabled", "shaderChainParams", "shaderChainPreset",
         "textureFiltering", "texturePreloading", "textureUpscale", "triFilter", "tvShader", "upscaleFloat",
         "upscaler", "useAngleOpenGL", "vsyncEnable",
+        "stereoMode", "stereoDominantEye", "stereoSwapEyes", "stereoSeparation", "stereoConvergence", "stereoUiDetectMode", "stereoUiDepth", "stereoUiSecondLayerDepth", "stereoUiDetectThreshold", "stereoRejectZTestAlways", "stereoStencilRequireZTestGequal", "stereoRequireZVaries", "stereoRejectFixedQ", "stereoUiDetectSkyDepth", "stereoUiDetectFst", "stereoUiDetectFullscreenDrawArea", "stereoUiDetectFullscreenSprite", "stereoUiSecondLayerSelector1", "stereoUiSecondLayerSelector2", "stereoUiSecondLayerSelector3", "stereoUiSecondLayerSelector4", "stereoUiSecondLayerSelector5", "stereoPackedEnable", "stereoPackedIntegerReads", "stereoPackedMonoFullscreen", "stereoPackedEffectDepthFix", "stereoDisableCorrectSbsFramebufferSize", "stereoSbsRemapMono", "stereoProjectionDepth", "stereoFeedbackLoopFix", "stereoSbsRemapFix", "stereoCloseDepthFix", "stereoSkyFix", "stereoRequireRtaCorrection", "stereoFixStencilShadows1", "stereoFixStencilShadows2", "stereoFixStencilShadows3", "stereoFixStencilShadows4", "stereoRejectRegionRect", "stereoRejectTfxDecal", "stereoConvergenceCycleValues",
     ),
     // AudioTab.kt
     SettingsCategory.Audio to listOf(

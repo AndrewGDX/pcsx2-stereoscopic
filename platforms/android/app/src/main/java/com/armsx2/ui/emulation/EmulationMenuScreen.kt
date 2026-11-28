@@ -677,6 +677,14 @@ private fun SessionPane(state: EmulationMenuUiState, viewModel: EmulationMenuVie
     ActionGrid(
         actions = listOf(
             MenuAction(str("action.resume"), str("action.play"), "▶", Success, viewModel::resume),
+            MenuAction("Stereo overlay", "Adjust 3D depth while playing", "◉", null) {
+                kr.co.iefriends.pcsx2.NativeApp.toggleStereoscopyOverlay()
+                viewModel.resume()
+            },
+            MenuAction("Cycle convergence", "Next configured stereo depth preset", "↔", null) {
+                kr.co.iefriends.pcsx2.NativeApp.cycleStereoConvergence()
+                viewModel.resume()
+            },
             MenuAction(
                 str("action.fastForward"),
                 if (MainActivityRuntime.fastForwardToggleActive) str("action.fastForward.on") else str("action.fastForward.detail"),

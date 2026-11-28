@@ -1197,6 +1197,8 @@ object ControllerMappings {
         // no spare button has nothing to give it; bound to a two-button combo, this one costs no
         // button at all. Appended last for the persisted-by-ordinal reason above.
         PRESSURE_MOD_TOGGLE("pad.pressuremodtoggle.keycode", "Pressure Modifier (toggle)"),
+        STEREO_OVERLAY("pad.stereooverlay.keycode", "Stereoscopy Overlay (toggle)"),
+        STEREO_CONVERGENCE("pad.stereoconvergence.keycode", "Cycle Stereo Convergence"),
     }
 
     /**

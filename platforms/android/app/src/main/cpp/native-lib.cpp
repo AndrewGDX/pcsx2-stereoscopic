@@ -43,6 +43,7 @@
 #include "GS/DriverReport/GSDriverReportClassify.h" // IsMaliSX2Pack (malisx2 notice)
 #include "GSDumpReplayer.h"
 #include "ImGui/ImGuiManager.h"
+#include "ImGui/StereoscopyOverlay.h"
 #include "ImGui/ImGuiOverlays.h"
 #include "common/Path.h"
 #include "common/MemorySettingsInterface.h"
@@ -529,6 +530,33 @@ Java_kr_co_iefriends_pcsx2_NativeApp_initialize(JNIEnv *env, jclass clazz,
         s_settings_interface = std::make_unique<INISettingsInterface>(settings_path);
         s_settings_interface->Load();
         Host::Internal::SetBaseSettingsLayer(s_settings_interface.get());
+        StereoscopyOverlay::MigrateHotkey(*s_settings_interface);
+        StereoscopyOverlay::SetDefaultPadChordEnabled(true);
+        StereoscopyOverlay::SetCommitHandler([](bool game, const std::string& identity, const StereoscopyOverlay::SettingsTransaction& edits) {
+            auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+            if (!env || !s_NativeApp_class) return;
+            const jmethodID method = env->GetStaticMethodID(s_NativeApp_class, "onStereoscopyCommitted", "(ZLjava/lang/String;[Ljava/lang/String;[Ljava/lang/String;)V");
+            if (!method) { env->ExceptionClear(); return; }
+            std::vector<std::pair<std::string, std::optional<std::string>>> changes;
+            edits.Visit([&](const auto& key, const auto& value) { changes.emplace_back(key, value); });
+            jclass strings = env->FindClass("java/lang/String");
+            jobjectArray keys = env->NewObjectArray(changes.size(), strings, nullptr);
+            jobjectArray values = env->NewObjectArray(changes.size(), strings, nullptr);
+            for (size_t i = 0; i < changes.size(); i++) {
+                jstring key = env->NewStringUTF(changes[i].first.c_str());
+                env->SetObjectArrayElement(keys, i, key);
+                env->DeleteLocalRef(key);
+                if (changes[i].second) {
+                    jstring value = env->NewStringUTF(changes[i].second->c_str());
+                    env->SetObjectArrayElement(values, i, value);
+                    env->DeleteLocalRef(value);
+                }
+            }
+            jstring serial = env->NewStringUTF(identity.c_str());
+            env->CallStaticVoidMethod(s_NativeApp_class, method, static_cast<jboolean>(game), serial, keys, values);
+            if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
+            env->DeleteLocalRef(serial); env->DeleteLocalRef(keys); env->DeleteLocalRef(values); env->DeleteLocalRef(strings);
+        });
     }
 
     const std::string secrets_path =
@@ -1285,6 +1313,9 @@ Java_kr_co_iefriends_pcsx2_NativeApp_setPadVibration(JNIEnv *env, jclass clazz,
 // use-after-free the controller being replaced. Uncontended on the input thread
 // (all input is serial on the UI thread) except for the brief enablePad2 window.
 static std::mutex s_pad_mutex;
+// Direct Android HID events bypass InputManager's active-key tracking.
+static std::vector<std::pair<u32, u32>> s_android_usb_held_keys;
+static std::vector<std::pair<u32, u32>> s_android_usb_suppressed_keys;
 
 // ---- USB device <- pad bridge -----------------------------------------------------------------
 //
@@ -1739,7 +1770,7 @@ static void ArcadeInputReset() {
 	ACJV::SetTouchPressed(false);
 }
 
-static void applyPadButton(u32 port, jint p_key, jint p_range, jboolean p_keyPressed) {
+static void ApplyPadButtonOnCPU(u32 port, jint p_key, jint p_range, jboolean p_keyPressed) {
     PadDualshock2::Inputs _key;
     switch (p_key) {
         case 19: _key = PadDualshock2::Inputs::PAD_UP; break;
@@ -1787,6 +1818,40 @@ static void applyPadButton(u32 port, jint p_key, jint p_range, jboolean p_keyPre
     // Held for the USB mirror too, not only the pad: a settings change can swap the USB device
     // out from under it (ApplyUsbPortsToRunningVM).
     std::lock_guard<std::mutex> lk(s_pad_mutex);
+    static bool held[8][256] = {};
+    static bool suppressed[8][256] = {};
+    static bool captured_previous = false;
+    if (port >= 8 || p_key < 0 || p_key >= 256) return;
+    const bool was_open = StereoscopyOverlay::IsOpen();
+    const bool digital = p_key < 110 || p_key > 123;
+    if (port == 0) {
+        GenericInputBinding generic = PadKeyToGeneric(p_key);
+        if (p_key >= 110 && p_key <= 113) {
+            constexpr GenericInputBinding axis[] = {GenericInputBinding::LeftStickUp, GenericInputBinding::LeftStickRight, GenericInputBinding::LeftStickDown, GenericInputBinding::LeftStickLeft};
+            generic = axis[p_key - 110];
+        } else if (p_key >= 120 && p_key <= 123) {
+            constexpr GenericInputBinding axis[] = {GenericInputBinding::RightStickUp, GenericInputBinding::RightStickRight, GenericInputBinding::RightStickDown, GenericInputBinding::RightStickLeft};
+            generic = axis[p_key - 120];
+        }
+        StereoscopyOverlay::OnPadInput(generic, state, 0xA0000000ull + p_key);
+    }
+    const bool open = StereoscopyOverlay::IsOpen();
+    if (open && !captured_previous) {
+        for (size_t player = 0; player < 8; player++)
+            for (size_t key = 0; key < 256; key++) suppressed[player][key] |= held[player][key];
+        Pad::ClearInputState();
+        for (u32 player = 0; player < 2; player++)
+            for (s32 bind : s_usb_generic_binds[player])
+                if (bind >= 0) USB::SetDeviceBindValue(player, static_cast<u32>(bind), 0.0f);
+    }
+    captured_previous = open;
+    held[port][p_key] = state > 0.0f;
+    if (was_open || open) {
+        suppressed[port][p_key] = digital && state > 0.0f;
+        return;
+    }
+    if (state == 0.0f || !digital) suppressed[port][p_key] = false;
+    if (suppressed[port][p_key]) return;
     // Mirror to an attached USB device when this button has a generic equivalent (see
     // RebuildUsbGenericBinds). Harmless when nothing is attached — the table is all -1.
     if (port <= 1)
@@ -1810,6 +1875,20 @@ static void applyPadButton(u32 port, jint p_key, jint p_range, jboolean p_keyPre
     }
 
     Pad::SetControllerState(port, static_cast<u32>(_key), state);
+}
+
+static void applyPadButton(u32 port, jint key, jint range, jboolean pressed) {
+    Host::RunOnCPUThread([=] { ApplyPadButtonOnCPU(port, key, range, pressed); });
+}
+
+extern "C" JNIEXPORT void JNICALL Java_kr_co_iefriends_pcsx2_NativeApp_toggleStereoscopyOverlay(JNIEnv*, jclass) {
+    Host::RunOnCPUThread([] { StereoscopyOverlay::Toggle(); });
+}
+extern "C" JNIEXPORT void JNICALL Java_kr_co_iefriends_pcsx2_NativeApp_cycleStereoConvergence(JNIEnv*, jclass) {
+    Host::RunOnCPUThread([] { VMManager::CycleStereoConvergence(); });
+}
+extern "C" JNIEXPORT void JNICALL Java_kr_co_iefriends_pcsx2_NativeApp_closeStereoscopyOverlay(JNIEnv*, jclass) {
+    StereoscopyOverlay::RequestClose();
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -3936,6 +4015,17 @@ void Host::PumpMessagesOnCPUThread() {
 
     for (auto& function : queue)
         function();
+    // Release keys held before a menu/hotkey opened the stereo overlay.
+    if (StereoscopyOverlay::IsOpen()) {
+        std::lock_guard lock(s_pad_mutex);
+        for (const auto& key : s_android_usb_held_keys) {
+            if (std::find(s_android_usb_suppressed_keys.begin(), s_android_usb_suppressed_keys.end(), key) == s_android_usb_suppressed_keys.end()) {
+                s_android_usb_suppressed_keys.push_back(key);
+                USB::SetDeviceBindValue(key.first, key.second, 0.0f);
+            }
+        }
+    }
+    StereoscopyOverlay::Update();
 }
 
 // Hand the CPU thread role back on every exit of runVMThread. Under the lock the id goes empty, so
@@ -5741,7 +5831,23 @@ Java_kr_co_iefriends_pcsx2_NativeApp_usbKeyboardKey(JNIEnv*, jclass, jint p_port
         return JNI_FALSE;
 
     std::lock_guard<std::mutex> lk(s_pad_mutex);
-    USB::SetDeviceBindValue(static_cast<u32>(p_port), static_cast<u32>(qcode), p_pressed ? 1.0f : 0.0f);
+    const auto key = std::make_pair(static_cast<u32>(p_port), static_cast<u32>(qcode));
+    auto erase_key = [&](auto& keys) { std::erase(keys, key); };
+    if (p_pressed) {
+        if (std::find(s_android_usb_held_keys.begin(), s_android_usb_held_keys.end(), key) == s_android_usb_held_keys.end())
+            s_android_usb_held_keys.push_back(key);
+        if (StereoscopyOverlay::IsOpen()) {
+            s_android_usb_suppressed_keys.push_back(key);
+            USB::SetDeviceBindValue(key.first, key.second, 0.0f);
+            return JNI_TRUE;
+        }
+        if (std::find(s_android_usb_suppressed_keys.begin(), s_android_usb_suppressed_keys.end(), key) != s_android_usb_suppressed_keys.end())
+            return JNI_TRUE;
+    } else {
+        erase_key(s_android_usb_held_keys);
+        erase_key(s_android_usb_suppressed_keys);
+    }
+    USB::SetDeviceBindValue(key.first, key.second, p_pressed ? 1.0f : 0.0f);
     return JNI_TRUE;
 }
 

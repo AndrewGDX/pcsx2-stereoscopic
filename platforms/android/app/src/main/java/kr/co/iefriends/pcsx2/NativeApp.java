@@ -21,6 +21,13 @@ import java.io.File;
 import java.lang.ref.WeakReference;
 
 public class NativeApp {
+    public static native void toggleStereoscopyOverlay();
+    public static native void cycleStereoConvergence();
+    public static native void closeStereoscopyOverlay();
+    public static void onStereoscopyCommitted(boolean game, String identity, String[] keys, String[] values) {
+        com.armsx2.config.StereoscopyStore.INSTANCE.onCommitted(game, identity, keys, values);
+    }
+
 	// One core for every kernel page size: the core reads the page size when it loads.
 	static {
 		try {
