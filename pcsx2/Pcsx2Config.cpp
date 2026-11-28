@@ -738,6 +738,7 @@ const char* Pcsx2Config::GSOptions::StereoModeNames[(size_t)GSStereoMode::Count 
 	"Full SBS (Side-by-Side)",
 	"Half TAB (Top-and-Bottom)",
 	"Full TAB (Top-and-Bottom)",
+	"DisplayXR",
 	nullptr};
 
 

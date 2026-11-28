@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "GS/DisplayXR.h"
 #include "GS/GS.h" // GSConfig, for the frame-generation FIFO override below
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "GS/Renderers/Vulkan/VKBuilders.h"
@@ -849,18 +850,22 @@ bool VKSwapChain::CreateSwapChain()
 	// the presentation engine shows them as they are. Left to the compositor, the rotation costs a
 	// pass per frame: on Android the display hardware cannot rotate a linear buffer on many panels,
 	// and SurfaceFlinger then draws the game layer on the GPU.
+	m_displayxr_requested = DisplayXR_Selected();
+	const VkImageUsageFlags dxr_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	m_supports_displayxr = (surface_capabilities.supportedUsageFlags & dxr_usage) == dxr_usage &&
+	                       (surface_capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
 	m_surface_rotation = WantedSurfaceRotation(surface_capabilities, m_window_info);
 	m_pre_rotation = DisplayRotation::Rot0;
 	VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 	VkExtent2D image_size = size;
-	if (m_surface_rotation != DisplayRotation::Rot0 && IsUnturnedDisplaySurface(surface_capabilities, m_window_info))
+	if (!m_displayxr_requested && m_surface_rotation != DisplayRotation::Rot0 && IsUnturnedDisplaySurface(surface_capabilities, m_window_info))
 	{
 		// VK_KHR_display on a turned panel (WantedSurfaceRotation): `size` is the mode, already the
 		// panel's own orientation. The images take it, the transform stays identity, and the window
 		// takes the size turned, below.
 		m_pre_rotation = m_surface_rotation;
 	}
-	else if (m_surface_rotation != DisplayRotation::Rot0)
+	else if (!m_displayxr_requested && m_surface_rotation != DisplayRotation::Rot0)
 	{
 		const VkExtent2D rotated = RotationSwapsAxes(m_surface_rotation) ? VkExtent2D{size.height, size.width} : size;
 		if (rotated.width >= surface_capabilities.minImageExtent.width &&
@@ -944,6 +949,8 @@ bool VKSwapChain::CreateSwapChain()
 		return false;
 	}
 
+	if (DisplayXR_Eligible() && m_supports_displayxr)
+		image_usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	// Store the old/current swap chain when recreating for resize
 	// Old swap chain is destroyed regardless of whether the create call succeeds
 	VkSwapchainKHR old_swap_chain;

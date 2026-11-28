@@ -866,6 +866,14 @@ if(USE_OPENGL)
 endif()
 
 if(USE_VULKAN)
+    if(ANDROID AND NOT ENABLE_LIBRETRO)
+        list(APPEND pcsx2Sources GS/DisplayXR.cpp)
+        # The same static core also feeds Android's standalone GS runner. Keep the
+        # optional client with the core, rather than leaving its symbols in emucore.
+        target_include_directories(PCSX2 PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../platforms/android/app/src/main/cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../platforms/android/app/src/main/cpp/displayxr")
+    endif()
 	list(APPEND pcsx2GSSources
 		GS/Renderers/Vulkan/GSDeviceVK.cpp
 		GS/Renderers/Vulkan/GSLsfg.cpp

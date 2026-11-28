@@ -92,7 +92,8 @@ bool GSRendererHW::SetDrawRect()
 //   rewrite of large ST, no palette taken from a GPU target, no colour clip texture to resolve, no shuffle.
 void GSRendererHW::CopyRunArm()
 {
-	if (GSConfig.StereoMode != GSStereoMode::Off) return;
+	if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+		return;
 	const GSDrawingContext& ctx = *m_context;
 	const GIFRegPRIM& prim = *PRIM;
 	const bool mip_possible = m_mipmap && ctx.TEX1.MXL > 0 && ctx.TEX1.MMIN >= 2 && ctx.TEX1.MMIN <= 5;

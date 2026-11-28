@@ -812,12 +812,12 @@ static void PresentFrameRects(GSTexture* current, const GSVector4i& src_rect, co
 {
 	const PresentShader shader = s_tv_shader_indices[GSConfig.TVShader];
 	const Filter filter = BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off);
-	if (GSConfig.StereoMode != GSStereoMode::Off && GSIsHardwareRenderer())
+	if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off && GSIsHardwareRenderer())
 	{
 		g_gs_renderer->PresentFrameTexture(current, src_rect, src_uv, draw_rect);
 		return;
 	}
-	if (!s_sbs_vr)
+	if (!s_sbs_vr || GSConfig.StereoMode == GSStereoMode::DisplayXR)
 	{
 		g_gs_device->PresentRect(current, src_uv, nullptr, draw_rect, shader, shader_time, filter);
 		return;
@@ -1744,9 +1744,21 @@ void GSRenderer::PresentFrameTexture(GSTexture* current, const GSVector4i& src_r
 	const GSVector4 src_uv_l = GSVector4(src_rect_left) / GSVector4(current->GetSize()).xyxy();
 	const GSVector4 src_uv_r = GSVector4(src_rect_right) / GSVector4(current->GetSize()).xyxy();
 
-	if (GSConfig.StereoMode != GSStereoMode::Off)
+	if (GSConfig.StereoMode == GSStereoMode::DisplayXR && !g_gs_device->IsDisplayXRCapturing())
 	{
-		const auto rects = GSStereoPresentation::GetRects(GSConfig.StereoMode, window_width, window_height,
+		const GSVector4 mono_rect = GSConfig.GetStereoRenderMode() != GSStereoMode::Off ?
+		                                CalculateDrawDstRect(window_width, window_height, GSConfig.StereoSwapEyes ? src_rect_right : src_rect_left,
+											GSConfig.StereoSwapEyes ? right_src_size : left_src_size, s_display_alignment, flip_y, is_progressive) :
+		                                draw_rect;
+		const GSVector4 uv = GSConfig.GetStereoRenderMode() != GSStereoMode::Off ?
+		                         (GSConfig.StereoSwapEyes ? src_uv_r : src_uv_l) :
+		                         src_uv;
+		g_gs_device->PresentRect(current, uv, nullptr, mono_rect,
+			s_tv_shader_indices[GSConfig.TVShader], shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+	}
+	else if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+	{
+		const auto rects = GSStereoPresentation::GetRects(GSConfig.GetStereoRenderMode(), window_width, window_height,
 			flip_y, GSConfig.StereoSwapEyes, [&](int width, int height, unsigned eye) {
 				return CalculateDrawDstRect(width, height, eye ? src_rect_right : src_rect_left,
 					eye ? right_src_size : left_src_size, s_display_alignment, flip_y, is_progressive);

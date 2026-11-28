@@ -166,10 +166,10 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
 		g_texture_cache->DiscardPendingDownloads();
 	}
 
-	if (old_config.StereoProjectionDepth != GSConfig.StereoProjectionDepth || old_config.StereoMode != GSConfig.StereoMode)
+	if (old_config.StereoProjectionDepth != GSConfig.StereoProjectionDepth || old_config.GetStereoRenderMode() != GSConfig.GetStereoRenderMode())
 		m_stereo_projection.Reset();
 	if (old_config.StereoFixStencilShadows3 != GSConfig.StereoFixStencilShadows3 ||
-		old_config.StereoFixStencilShadows4 != GSConfig.StereoFixStencilShadows4 || old_config.StereoMode != GSConfig.StereoMode)
+		old_config.StereoFixStencilShadows4 != GSConfig.StereoFixStencilShadows4 || old_config.GetStereoRenderMode() != GSConfig.GetStereoRenderMode())
 		m_stereo_shadow.Reset();
 	GSRenderer::UpdateSettings(old_config);
 	CopyRunDisarm();
@@ -247,7 +247,7 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 	// Inversion transactions are scoped to one rendered field.
 	m_stereo_shadow.Reset();
 	GSRenderer::VSync(field, registers_written, idle_frame);
-	if (GSConfig.StereoProjectionDepth && GSConfig.StereoMode != GSStereoMode::Off && !idle_frame)
+	if (GSConfig.StereoProjectionDepth && GSConfig.GetStereoRenderMode() != GSStereoMode::Off && !idle_frame)
 		m_stereo_projection.EndFrame();
 }
 
@@ -3662,7 +3662,7 @@ void GSRendererHW::Draw()
 	m_cached_ctx.FRAME = context->FRAME;
 	m_cached_ctx.ZBUF = context->ZBUF;
 
-	if (GSConfig.StereoProjectionDepth && GSConfig.StereoMode != GSStereoMode::Off)
+	if (GSConfig.StereoProjectionDepth && GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
 	{
 		// Optimized clears may never reach DrawPrims. Invalidate inheritance here,
 		// retaining the learned reference across the game's depth-buffer clears.
@@ -3680,7 +3680,7 @@ void GSRendererHW::Draw()
 
 	m_stereo_inverted_shadow_draw = false;
 
-	if ((GSConfig.StereoFixStencilShadows3 || GSConfig.StereoFixStencilShadows4) && GSConfig.StereoMode != GSStereoMode::Off)
+	if ((GSConfig.StereoFixStencilShadows3 || GSConfig.StereoFixStencilShadows4) && GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
 	{
 		// Observe original GS registers before optimized clears can return early.
 		// Jak II and God of War invert depth before drawing shadow volumes. (AI-assisted)
@@ -11913,7 +11913,8 @@ static constexpr u32 DRAW_STATE_CANARY = 0x7FA5A5A5u;
 
 __ri bool GSRendererHW::DrawStateEligible(const DATEOptions& date_options)
 {
-	if (GSConfig.StereoMode != GSStereoMode::Off) return false;
+	if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+		return false;
 	// Roads that move vertices before the derivation's own stages (the shuffles), or that read state the keys do not
 	// hold (DATE's stencil and chain): these derive in DrawPrims' own order.
 	if (m_state_caps < 0) [[unlikely]]
@@ -12898,7 +12899,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	// nativeCounterDraws), which moves the edges of what it counts; that stays for devices without the
 	// stencil road. Anything that would add a pass, a barrier or a destination-alpha setup keeps the
 	// full-resolution path.
-	if (GSConfig.StereoMode == GSStereoMode::Off && !SetupStencilCounterDraw(rt) && GSConfig.UserHacks_NativeCounterDraws && g_gs_device->Features().native_counter_draws && m_conf.ps.colclip_hw &&
+	if (GSConfig.GetStereoRenderMode() == GSStereoMode::Off && !SetupStencilCounterDraw(rt) && GSConfig.UserHacks_NativeCounterDraws && g_gs_device->Features().native_counter_draws && m_conf.ps.colclip_hw &&
 		m_conf.colclip_mode == GSHWDrawConfig::ColClipMode::ConvertAndResolve && rt && rt->GetScale() > 1.0f &&
 		m_conf.destination_alpha == GSHWDrawConfig::DestinationAlphaMode::Off && !m_conf.require_one_barrier &&
 		!m_conf.require_full_barrier && !m_conf.alpha_second_pass.enable && !m_conf.blend_multi_pass.enable &&
@@ -13025,7 +13026,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 
 			const bool movies_fix_override = process_texture && !tex_is_rt && !in_target_draw && !using_temp_z && !full_barrier && !depth_texture && !mipmap_active && fmv_active && fmv_sprite && fmv_texture_mapping && fmv_process_texture && !fmv_no_depth_test && fmv_no_fb_mask && fmv_no_shuffle && fmv_no_mipmap && !fmv_ee_upload;
 
-			if (GSConfig.StereoMode != GSStereoMode::Off &&
+			if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off &&
 				((GSConfig.StereoRejectTfxDecal && m_cached_ctx.TEX0.TFX == TFX_DECAL && !m_conf.ps.region_rect) ||
 					(GSConfig.StereoRejectRegionRect && m_conf.ps.region_rect)))
 			{
@@ -13062,7 +13063,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 
 			const bool fullscreen_sprite = tex_is_rt || (m_conf.drawarea.eq(fullscreen_rect) && m_conf.ps.blend_mix != 0);
 			const bool constant_color = m_vt.m_eq.rgba == 0xFFFF;
-			const bool stereo_enabled = GSConfig.StereoMode != GSStereoMode::Off && !safe_master_fix &&
+			const bool stereo_enabled = GSConfig.GetStereoRenderMode() != GSStereoMode::Off && !safe_master_fix &&
 			                            (!GSConfig.StereoRequireRtaCorrection || !m_conf.ps.rta_correction) &&
 			                            (!GSConfig.StereoFixStencilShadows1 || !(m_vt.m_eq.q && !m_vt.m_eq.z && depth_active)) &&
 			                            (!GSConfig.StereoFixStencilShadows2 || !alternate_shadow_mask);
@@ -13251,7 +13252,7 @@ GSStereoProjection::Key GSRendererHW::GetStereoProjectionKey() const
 
 GSVector4 GSRendererHW::GetStereoProjectionDepth(GSTextureCache::Source* tex)
 {
-	if (!GSConfig.StereoProjectionDepth || GSConfig.StereoMode == GSStereoMode::Off)
+	if (!GSConfig.StereoProjectionDepth || GSConfig.GetStereoRenderMode() == GSStereoMode::Off)
 		return GSVector4::zero();
 
 	const GSStereoProjection::Key key = GetStereoProjectionKey();

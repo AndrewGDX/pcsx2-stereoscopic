@@ -46,3 +46,6 @@
 # DiscordNative's methods are bound by JNI name from libarmsx2_discord.so. R8 cannot see either
 # link, and stripping or renaming them fails at runtime rather than at build time.
 -keep class com.armsx2.discord.** { *; }
+
+# DisplayXR invokes these UI-thread callbacks by name from native threads.
+-keep class com.armsx2.runtime.DisplayXRSupport { *; }

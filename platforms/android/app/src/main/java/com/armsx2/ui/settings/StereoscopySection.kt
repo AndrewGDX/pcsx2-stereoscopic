@@ -18,8 +18,22 @@ fun StereoscopySection(state: MutableState<Settings>) {
     }
     CollapsibleSection("Stereoscopic 3D", initiallyExpanded = true) {
         Text("3D rendering requires a hardware renderer. Software rendering stays in 2D.")
-        if (true) {
-            SegmentedRow("Stereoscopic 3D Mode", listOf("Off", "Half SBS (Side-by-Side)", "Full SBS (Side-by-Side)", "Half TAB (Top-and-Bottom)", "Full TAB (Top-and-Bottom)"), listOf("Off", "Half SBS (Side-by-Side)", "Full SBS (Side-by-Side)", "Half TAB (Top-and-Bottom)", "Full TAB (Top-and-Bottom)").indexOf(stereo.stereoMode).coerceAtLeast(0), field = "stereoMode") { update(stereo.copy(stereoMode = listOf("Off", "Half SBS (Side-by-Side)", "Full SBS (Side-by-Side)", "Half TAB (Top-and-Bottom)", "Full TAB (Top-and-Bottom)")[it])) }
+        val dxr = com.armsx2.runtime.DisplayXRState
+        val ordinaryModes = listOf("Off", "Half SBS (Side-by-Side)", "Full SBS (Side-by-Side)", "Half TAB (Top-and-Bottom)", "Full TAB (Top-and-Bottom)")
+        val modes = if (dxr.runtimeAvailable || stereo.stereoMode == "DisplayXR") listOf("DisplayXR") + ordinaryModes else ordinaryModes
+        SegmentedRow("Stereoscopic 3D Mode", modes.map { if (it == "DisplayXR" && !dxr.runtimeAvailable) "DisplayXR (unavailable)" else it },
+            modes.indexOf(stereo.stereoMode).coerceAtLeast(0), field = "stereoMode") {
+            update(stereo.copy(stereoMode = modes[it]))
+            if (modes[it] == "DisplayXR") com.armsx2.runtime.DisplayXRSupport.retryCurrent()
+        }
+        if (dxr.status != 0 || stereo.stereoMode == "DisplayXR") {
+            Text(dxr.reason.ifBlank { "DisplayXR requires a compatible Android Vulkan device and a separately installed runtime." })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { com.armsx2.runtime.DisplayXRSupport.openCurrentGuide() }) { Text("DisplayXR installation and setup") }
+                if (stereo.stereoMode == "DisplayXR") {
+                    TextButton(onClick = { com.armsx2.runtime.DisplayXRSupport.retryCurrent() }) { Text("Retry DisplayXR") }
+                }
+            }
         }
         if (stereo.stereoMode != "Off") {
             SegmentedRow("Dominant Eye", listOf("No (default)", "Left", "Right"), listOf("No (default)", "Left", "Right").indexOf(stereo.stereoDominantEye).coerceAtLeast(0), field = "stereoDominantEye") { update(stereo.copy(stereoDominantEye = listOf("No (default)", "Left", "Right")[it])) }

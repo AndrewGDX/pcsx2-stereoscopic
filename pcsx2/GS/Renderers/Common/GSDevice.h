@@ -2182,6 +2182,7 @@ public:
 
 	/// Presents the frame to the display.
 	virtual void EndPresent() = 0;
+	virtual bool IsDisplayXRCapturing() const { return false; }
 
 	/// Changes vsync mode for this display.
 	virtual void SetVSyncMode(GSVSyncMode mode, bool allow_present_throttle) = 0;

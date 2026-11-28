@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 // Live stereoscopy overlay and isolated settings preview. (AI-assisted)
+#include "GS/DisplayXR.h"
+#include "GS/DisplayXRPolicy.h"
 #include "StereoscopyOverlay.h"
 #include "GS/Renderers/Common/GSStereoPresentation.h"
 #include "GS/GS.h"
@@ -39,7 +41,7 @@ namespace
 	const char* const s_StereoFeedbackLoopFix[] = {"Off", "Safe", "Moderate", "Full", nullptr};
 	const char* const s_StereoSbsRemapFix[] = {"Off", "Safe", "Moderate", "Full", nullptr};
 	const Setting s_settings[] = {
-		{"StereoMode", "Stereoscopic 3D Mode", "Stereo Output", Control::Enum, 0, 4, 1, Pcsx2Config::GSOptions::StereoModeNames},
+		{"StereoMode", "Stereoscopic 3D Mode", "Stereo Output", Control::Enum, 0, 5, 1, Pcsx2Config::GSOptions::StereoModeNames},
 		{"StereoDominantEye", "Dominant Eye", "Stereo Output", Control::Enum, 0, 2, 1, Pcsx2Config::GSOptions::StereoDominantEyeNames},
 		{"StereoSwapEyes", "Swap Eyes", "Stereo Output", Control::Toggle, 0, 1, 1, nullptr},
 		{"StereoSeparation", "Separation", "Depth", Control::Number, 0, 100.0f, 0.1f, nullptr},
@@ -186,6 +188,16 @@ namespace
 			value.current = s_state.game ? value.fallback : value.factory;
 		else if (setting.control == Control::Toggle)
 			value.current = (confirm ? !Checked(value.current) : direction > 0) ? "true" : "false";
+		else if (std::string_view(setting.key) == "StereoMode")
+		{
+			const int mode = ChoiceIndex(setting, value);
+			const auto modes = DisplayXRPolicy::ModeChoices(DisplayXR_RuntimeAvailable(), mode);
+			auto it = std::find(modes.begin(), modes.end(), mode);
+			const int index = std::clamp(static_cast<int>(it - modes.begin()) + direction, 0, static_cast<int>(modes.size()) - 1);
+			value.current = setting.choices[modes[index]];
+			if (modes[index] == DisplayXRPolicy::Mode)
+				DisplayXR_RequestRetry();
+		}
 		else if (setting.control == Control::Enum || setting.control == Control::Choice)
 		{
 			const int index = std::clamp(ChoiceIndex(setting, value) + direction, 0, static_cast<int>(setting.maximum));
@@ -605,7 +617,7 @@ void StereoscopyOverlay::Render()
 		state = s_state;
 	}
 	const ImVec2 display = ImGui::GetIO().DisplaySize;
-	const GSStereoMode mode = GSIsHardwareRenderer() ? GSConfig.StereoMode : GSStereoMode::Off;
+	const GSStereoMode mode = GSIsHardwareRenderer() && GSConfig.StereoMode != GSStereoMode::DisplayXR ? GSConfig.StereoMode : GSStereoMode::Off;
 	const auto eyes = GSStereoPresentation::GetEyes(mode, static_cast<int>(display.x), static_cast<int>(display.y), false);
 	const auto [scale, width, height, margin] = GetLayout(std::min(eyes[0].width, eyes[1].width),
 		std::min(eyes[0].height, eyes[1].height), ImGuiManager::GetGlobalScale());
@@ -655,7 +667,10 @@ void StereoscopyOverlay::Render()
 			draw->AddText(font, size, ImVec2(px, py), enabled ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 110), str.data(), str.data() + str.size());
 		};
 		text(x + pad, y + 16 * scale, TRANSLATE("StereoscopyOverlay", "Stereoscopy"), 32 * scale, width - pad * 2);
-		text(x + pad, y + 56 * scale, state.subtitle, 20 * scale, width - pad * 2 - 70 * scale);
+		const std::string subtitle = state.options.StereoMode == GSStereoMode::DisplayXR ?
+		                                 DisplayXR_GetReason() :
+		                                 state.subtitle;
+		text(x + pad, y + 56 * scale, subtitle, 20 * scale, width - pad * 2 - 70 * scale);
 		draw->AddLine(ImVec2(x + pad, y + 86 * scale), ImVec2(x + width - pad, y + 86 * scale), IM_COL32(255, 255, 255, 90));
 		auto row = [&](size_t index, float ry) {
 			const bool position = index == SETTING_COUNT;
@@ -701,8 +716,14 @@ void StereoscopyOverlay::Render()
 			else
 			{
 				const char* value = position ? POSITIONS[state.position] : setting->choices[std::clamp(ChoiceIndex(*setting, state.values[index]), 0, static_cast<int>(setting->maximum))];
-				const int choice = position ? state.position : ChoiceIndex(*setting, state.values[index]);
-				const int last_choice = position ? static_cast<int>(std::size(POSITIONS)) - 1 : static_cast<int>(setting->maximum);
+				int choice = position ? state.position : ChoiceIndex(*setting, state.values[index]);
+				int last_choice = position ? static_cast<int>(std::size(POSITIONS)) - 1 : static_cast<int>(setting->maximum);
+				if (!position && std::string_view(setting->key) == "StereoMode")
+				{
+					const auto modes = DisplayXRPolicy::ModeChoices(DisplayXR_RuntimeAvailable(), choice);
+					choice = static_cast<int>(std::find(modes.begin(), modes.end(), choice) - modes.begin());
+					last_choice = static_cast<int>(modes.size()) - 1;
+				}
 				text(control_x, ry + 8 * scale, "<", 22 * scale, 15 * scale, enabled && choice > 0);
 				text(control_x + 24 * scale, ry + 8 * scale, TRANSLATE("GraphicsSettingsWidget", value), 22 * scale, width * 0.4f - pad - 48 * scale, enabled);
 				text(x + width - pad - 14 * scale, ry + 8 * scale, ">", 22 * scale, 15 * scale, enabled && choice < last_choice);

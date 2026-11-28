@@ -8,7 +8,8 @@ add_subdirectory("${ARMSX2_ROOT}/3rdparty/googletest" googletest EXCLUDE_FROM_AL
 add_executable(stereoscopy_policy_tests
     ../ctest/core/GS/stereoscopy_projection_tests.cpp
     ../ctest/core/GS/stereoscopy_shadow_tests.cpp
-    packed_stereo_tests.cpp)
+    packed_stereo_tests.cpp
+    displayxr_policy_tests.cpp)
 target_include_directories(stereoscopy_policy_tests PRIVATE "${ARMSX2_ROOT}/pcsx2")
 target_link_libraries(stereoscopy_policy_tests PRIVATE gtest)
 add_test(NAME stereoscopy_policy_tests COMMAND stereoscopy_policy_tests)

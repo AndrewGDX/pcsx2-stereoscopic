@@ -138,3 +138,22 @@ TEST(Stereoscopy, PackedEyeSamplingCannotCrossTheSeam)
 		EXPECT_FLOAT_EQ(uv.w, 1.0f - 0.5f / 64);
 	}
 }
+
+TEST(Stereoscopy, DisplayXRReadinessIsRuntimeOnly)
+{
+	MemorySettingsInterface settings;
+	Pcsx2Config::GSOptions options;
+	options.StereoMode = GSStereoMode::DisplayXR;
+	EXPECT_EQ(options.GetStereoRenderMode(), GSStereoMode::Off);
+	options.StereoDisplayXRReady = true;
+	EXPECT_EQ(options.GetStereoRenderMode(), GSStereoMode::HalfSideBySide);
+	SettingsSaveWrapper save(settings);
+	options.LoadSave(save);
+	EXPECT_FALSE(settings.ContainsValue("EmuCore/GS", "StereoDisplayXRReady"));
+	Pcsx2Config::GSOptions restored;
+	SettingsLoadWrapper load(settings);
+	restored.LoadSave(load);
+	EXPECT_EQ(restored.StereoMode, GSStereoMode::DisplayXR);
+	EXPECT_FALSE(restored.StereoDisplayXRReady);
+	EXPECT_EQ(restored.GetStereoRenderMode(), GSStereoMode::Off);
+}

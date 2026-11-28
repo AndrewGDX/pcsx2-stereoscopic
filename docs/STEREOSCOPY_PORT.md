@@ -31,6 +31,9 @@ updater is disabled because it serves a different application package.
 Fresh configurations use Half Side-by-Side and the improved packed renderer.
 Output also supports Off, Full SBS, and Half/Full Top-and-Bottom. All modes use a
 horizontal internal atlas; presentation performs the requested final arrangement.
+Android Vulkan additionally offers optional [DisplayXR output](DISPLAYXR.md) through a separately
+installed runtime. It requires explicit selection and preserves the existing defaults.
+
 Software rendering stays in 2D. Existing ARMSX2 mono VR duplication takes effect
 when stereo rendering is Off.
 
@@ -89,7 +92,7 @@ Android tests exercise every stereo field's JSON/INI/sparse-override round trip,
 inheritance, native commit merging, and exclusion of debug settings; the existing
 settings-size tests guard Dex argument-register limits.
 
-## Validation record
+## Initial stereo port validation record
 
 The final GitHub debug APK builds successfully with Java 21, NDK 29.0.14206865,
 SDK CMake 3.22.1 (temporary init-script override), and librashader enabled.

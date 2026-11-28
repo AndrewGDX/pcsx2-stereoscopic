@@ -11,6 +11,7 @@
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "GS/Renderers/HW/GSDrawRow.h"
 #include "GS/Renderers/Vulkan/GSLsfg.h"
+#include "GS/DisplayXR.h"
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKCalibratedTimestamps.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
@@ -282,7 +283,8 @@ bool GSDeviceVK::SelectInstanceExtensions(ExtensionList* extension_list, const W
 			available_extension_list.end())
 		{
 			DevCon.WriteLn("VK: Enabling extension: %s", name);
-			extension_list->push_back(name);
+			if (std::find(extension_list->begin(), extension_list->end(), name) == extension_list->end())
+				extension_list->push_back(name);
 			return true;
 		}
 
@@ -292,6 +294,13 @@ bool GSDeviceVK::SelectInstanceExtensions(ExtensionList* extension_list, const W
 		return false;
 	};
 
+	if (DisplayXR_Eligible())
+	{
+		for (const char* name : {VK_KHR_EXTERNAL_FENCE_CAPABILITIES_EXTENSION_NAME,
+				 VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
+				 VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME})
+			SupportsExtension(name, false);
+	}
 	const WindowSystemExtensions wsi = GetWindowSystemExtensions(wi);
 	for (const char* name : wsi.instance)
 	{
@@ -527,7 +536,8 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list)
 					[name](const char* existing_name) { return (std::strcmp(existing_name, name) == 0); }))
 			{
 				DevCon.WriteLn("VK: Enabling extension: %s", name);
-				extension_list->push_back(name);
+				if (std::find(extension_list->begin(), extension_list->end(), name) == extension_list->end())
+					extension_list->push_back(name);
 			}
 
 			return true;
@@ -639,6 +649,18 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list)
 #endif
 
 	m_optional_extensions.vk_ext_fragment_shader_interlock = SupportsExtension(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, false);
+#if defined(__ANDROID__) && !defined(ENABLE_LIBRETRO)
+	if (DisplayXR_Eligible())
+	{
+		for (const char* name : {VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_EXTERNAL_FENCE_EXTENSION_NAME,
+				 VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+				 VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
+				 VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
+				 VK_KHR_MAINTENANCE1_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME})
+			SupportsExtension(name, false);
+		m_optional_extensions.vk_khr_timeline_semaphore = SupportsExtension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, false);
+	}
+#endif
 	// LSFG frame generation only. PCSX2 targets Vulkan 1.1, where neither is core — the memory
 	// model is 1.2 and nullDescriptor never became core at all — so both come in as extensions.
 	m_optional_extensions.vk_khr_vulkan_memory_model = SupportsExtension(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME, false);
@@ -877,6 +899,7 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
 	VkPhysicalDeviceImageCompressionControlFeaturesEXT image_compression_control_feature = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_FEATURES_EXT};
+	VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timeline_feature{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
 	VkPhysicalDeviceDescriptorIndexingFeaturesEXT descriptor_indexing_feature = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
 
@@ -943,7 +966,11 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 			Vulkan::AddPointerToChain(&probe, &probe_icc);
 		if (m_optional_extensions.vk_ext_descriptor_indexing)
 			Vulkan::AddPointerToChain(&probe, &probe_di);
+		VkPhysicalDeviceTimelineSemaphoreFeaturesKHR probe_timeline{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
+		if (m_optional_extensions.vk_khr_timeline_semaphore)
+			Vulkan::AddPointerToChain(&probe, &probe_timeline);
 		vkGetPhysicalDeviceFeatures2(m_physical_device, &probe);
+		m_optional_extensions.vk_khr_timeline_semaphore &= probe_timeline.timelineSemaphore == VK_TRUE;
 
 		// Returns the flag rather than taking it by reference: m_optional_extensions members are
 		// bit-fields, which cannot bind to bool&.
@@ -1037,6 +1064,11 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 	{
 		fragment_shader_interlock_ext_feature.fragmentShaderPixelInterlock = VK_TRUE;
 		Vulkan::AddPointerToChain(&device_info, &fragment_shader_interlock_ext_feature);
+	}
+	if (m_optional_extensions.vk_khr_timeline_semaphore)
+	{
+		timeline_feature.timelineSemaphore = VK_TRUE;
+		Vulkan::AddPointerToChain(&device_info, &timeline_feature);
 	}
 	if (m_optional_extensions.vk_khr_vulkan_memory_model)
 	{
@@ -2238,12 +2270,23 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 		// without going through BeginPresent at all, so a flag left set by the last real frame
 		// would tell frame generation that a cleared image was fresh game output.
 		const bool has_new_frame = std::exchange(m_present_has_new_frame, false);
+		if (m_dxr_capturing)
+		{
+			if (!DisplayXR_Present(this, m_dxr_frame, present_swap_chain->GetCurrentTexture(),
+					(void*)present_swap_chain->GetRenderingFinishedSemaphore()))
+			{
+				// A failed queue submission may have consumed the present semaphore without
+				// re-signalling it. Recover the device instead of waiting forever in present.
+				m_last_submit_failed = true;
+				return;
+			}
+		}
 
 		// Frame generation replaces this present entirely: it consumes the rendering-finished
 		// semaphore for its own copy, then presents the interpolated frames and the real one in
 		// order. It returns false without consuming anything if it cannot run this frame, which
 		// is the ordinary path on every build and device without it.
-		if (GSLsfg::IsActive() &&
+		if (!DisplayXR_Selected() && GSLsfg::IsActive() &&
 			GSLsfg::PresentWithGeneration(m_present_queue, present_swap_chain,
 				present_swap_chain->GetRenderingFinishedSemaphore(), has_new_frame))
 		{
@@ -3233,6 +3276,31 @@ bool GSDeviceVK::HasSurface() const
 	return static_cast<bool>(m_swap_chain);
 }
 
+void GSDeviceVK::UpdateDisplayXRSupport()
+{
+#if defined(__ANDROID__) && !defined(ENABLE_LIBRETRO)
+	if (!DisplayXR_Eligible())
+		return;
+	const auto has = [](const auto& enabled, const char* name) {
+		return std::find(enabled.begin(), enabled.end(), name) != enabled.end();
+	};
+	const char* problem = nullptr;
+	if (!has(s_enabled_instance_extensions, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME))
+		problem = "DisplayXR needs VK_KHR_get_physical_device_properties2. Restart after installing the runtime.";
+	else if (!has(m_enabled_device_extensions, VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME))
+		problem = "DisplayXR needs VK_ANDROID_external_memory_android_hardware_buffer.";
+	else if (!has(m_enabled_device_extensions, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME))
+		problem = "DisplayXR needs VK_EXT_queue_family_foreign.";
+	else if (!has(m_enabled_device_extensions, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME))
+		problem = "DisplayXR needs VK_KHR_external_semaphore_fd.";
+	else if (!m_optional_extensions.vk_khr_timeline_semaphore)
+		problem = "DisplayXR needs Vulkan timeline semaphores.";
+	else if (!m_swap_chain || !m_swap_chain->SupportsDisplayXR())
+		problem = "DisplayXR needs a Vulkan surface with transfer support and an identity transform.";
+	DisplayXR_SetRenderSupport(problem);
+#endif
+}
+
 bool GSDeviceVK::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 {
 	if (!GSDevice::Create(vsync_mode, allow_present_throttle))
@@ -3240,6 +3308,7 @@ bool GSDeviceVK::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 
 	if (!CreateDeviceAndSwapChain())
 		return false;
+	UpdateDisplayXRSupport();
 
 	if (!CheckFeatures())
 	{
@@ -3388,6 +3457,7 @@ void GSDeviceVK::Destroy()
 		RemotePlayRelease(true);
 #endif
 
+	DisplayXR_Destroy(this);
 	m_swap_chain.reset();
 
 	if (m_device != VK_NULL_HANDLE)
@@ -3528,6 +3598,7 @@ DisplayRotation GSDeviceVK::GetSurfacePreRotation() const
 void GSDeviceVK::DestroySurface()
 {
 	WaitForGPUIdle();
+	DisplayXR_Stop(this);
 	m_swap_chain.reset();
 }
 
@@ -3595,7 +3666,7 @@ void GSDeviceVK::UpdateFrameGeneration()
 	// the swapchain geometry actually changed. The path goes in first because availability is partly
 	// a question about that file.
 	GSLsfg::SetDllPath(GSConfig.LsfgDllPath);
-	if (!GSConfig.LsfgEnabled || !GSLsfg::IsAvailable())
+	if (DisplayXR_Selected() || !GSConfig.LsfgEnabled || !GSLsfg::IsAvailable())
 	{
 		if (GSLsfg::IsActive())
 			GSLsfg::Shutdown();
@@ -3656,6 +3727,9 @@ bool GSDeviceVK::RebuildSwapChainForFrameGeneration()
 
 GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 {
+	m_dxr_capturing = false;
+	m_dxr_scene = false;
+	m_dxr_atlas = nullptr;
 	EndRenderPass();
 
 	// Check if the device was lost.
@@ -3728,6 +3802,8 @@ GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 		return PresentResult::FrameSkipped;
 	}
 
+	if (m_swap_chain->IsDisplayXRRequested() != DisplayXR_Selected())
+		m_resize_requested = true;
 	// End the pipeline statistics for this cmdbuffer before postprocessing.
 	FrameResources& resources = m_frame_resources[m_current_frame];
 	if (resources.pipeline_statistics_query == QueryState::Querying)
@@ -3807,9 +3883,15 @@ GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 
 	VkCommandBuffer cmdbuffer = GetCurrentCommandBuffer();
 
-	// Swap chain images start in undefined
-	GSTextureVK* swap_chain_texture = m_swap_chain->GetCurrentTexture();
-	swap_chain_texture->OverrideImageLayout(GSTextureVK::Layout::Undefined);
+	UpdateDisplayXRSupport();
+	m_dxr_atlas = DisplayXR_Begin(this, m_current_frame, m_swap_chain->GetWidth(), m_swap_chain->GetHeight());
+	m_dxr_capturing = m_dxr_atlas != nullptr;
+	m_dxr_scene = m_dxr_capturing;
+	m_dxr_frame = m_current_frame;
+	// The offscreen atlas is rendered before the ordinary swapchain UI pass.
+	GSTextureVK* swap_chain_texture = m_dxr_capturing ? m_dxr_atlas : m_swap_chain->GetCurrentTexture();
+	if (!m_dxr_capturing)
+		swap_chain_texture->OverrideImageLayout(GSTextureVK::Layout::Undefined);
 	swap_chain_texture->TransitionToLayout(cmdbuffer, GSTextureVK::Layout::ColorAttachment);
 
 	// Present render pass gets started out here, so we can't transition source textures in DoStretchRect
@@ -3841,6 +3923,21 @@ GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 
 void GSDeviceVK::EndPresent()
 {
+	m_dxr_scene = false;
+	if (m_dxr_capturing)
+	{
+		vkCmdEndRenderPass(GetCurrentCommandBuffer());
+		m_dxr_atlas->TransitionToLayout(GSTextureVK::Layout::TransferSrc);
+		GSTextureVK* target = m_swap_chain->GetCurrentTexture();
+		target->OverrideImageLayout(GSTextureVK::Layout::Undefined);
+		target->TransitionToLayout(GSTextureVK::Layout::ColorAttachment);
+		const VkClearValue transparent = {};
+		const VkRenderPassBeginInfo rp = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr,
+			GetRenderPass(target->GetVkFormat(), VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE),
+			target->GetFramebuffer(false), {{0, 0}, {static_cast<u32>(target->GetWidth()), static_cast<u32>(target->GetHeight())}},
+			1u, &transparent};
+		vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &rp, VK_SUBPASS_CONTENTS_INLINE);
+	}
 	RenderImGui();
 
 	VkCommandBuffer cmdbuffer = GetCurrentCommandBuffer();
@@ -3884,7 +3981,7 @@ void GSDeviceVK::EndPresent()
 	// is drawn onto those afresh). This runs after this frame's Initialize/Shutdown (UpdateFrameGeneration,
 	// in DoBeginPresent), which may replace the image copied into, and in this frame's command buffer,
 	// where the game texture's layout is tracked.
-	if (GSLsfg::IsActive())
+	if (!DisplayXR_Selected() && GSLsfg::IsActive())
 	{
 		GSTextureVK* const current = static_cast<GSTextureVK*>(GetCurrent());
 		if (m_present_has_new_frame && m_present_geometry.plain && current)
@@ -3912,6 +4009,8 @@ void GSDeviceVK::EndPresent()
 	}
 
 	SubmitCommandBuffer(m_swap_chain.get());
+	m_dxr_capturing = false;
+	m_dxr_atlas = nullptr;
 	MoveToNextCommandBuffer();
 
 	InvalidateCachedState();
@@ -5266,7 +5365,7 @@ void GSDeviceVK::PresentRect(GSTexture* sTex, const GSVector4& sRect, GSTexture*
 	SetUtilityPushConstants(&cb, sizeof(cb));
 
 	DoStretchRect(static_cast<GSTextureVK*>(sTex), sRect, static_cast<GSTextureVK*>(dTex), dRect,
-		m_present[static_cast<int>(shader)], filter, true);
+		(m_dxr_scene ? m_dxr_present : m_present)[static_cast<int>(shader)], filter, true);
 }
 
 void GSDeviceVK::DoDrawMultiStretchRects(
@@ -7069,6 +7168,16 @@ bool GSDeviceVK::CompilePresentPipelines()
 			return false;
 
 		Vulkan::SetObjectName(m_device, m_present[index], "Present pipeline %d", i);
+#if defined(__ANDROID__) && !defined(ENABLE_LIBRETRO)
+		if (DisplayXR_Eligible())
+		{
+			gpb.SetRenderPass(GetRenderPass(LookupNativeFormat(GSTexture::Format::Color), VK_FORMAT_UNDEFINED), 0);
+			m_dxr_present[index] = gpb.Create(m_device, g_vulkan_shader_cache->GetPipelineCache(true), false);
+			if (!m_dxr_present[index])
+				return false;
+			gpb.SetRenderPass(m_swap_chain_render_pass, 0);
+		}
+#endif
 	}
 
 	return true;
@@ -7873,6 +7982,12 @@ void GSDeviceVK::DestroyResources()
 	{
 		if (it != VK_NULL_HANDLE)
 			vkDestroyPipeline(m_device, it, nullptr);
+	}
+	for (VkPipeline& it : m_dxr_present)
+	{
+		if (it != VK_NULL_HANDLE)
+			vkDestroyPipeline(m_device, it, nullptr);
+		it = VK_NULL_HANDLE;
 	}
 	for (VkPipeline it : m_present)
 	{
@@ -9025,8 +9140,8 @@ void GSDeviceVK::ExecuteCommandBufferAndRestartPresent(bool wait_for_completion,
 	vkCmdEndRenderPass(GetCurrentCommandBuffer());
 	ExecuteCommandBuffer(wait_for_completion);
 
-	GSTextureVK* swap_chain_texture =
-		m_swap_chain ? m_swap_chain->GetCurrentTexture() : s_libretro_bb[s_libretro_bb_idx].get();
+	GSTextureVK* swap_chain_texture = m_dxr_scene ? m_dxr_atlas :
+	                                                (m_swap_chain ? m_swap_chain->GetCurrentTexture() : s_libretro_bb[s_libretro_bb_idx].get());
 
 	const VkFramebuffer fb = swap_chain_texture->GetFramebuffer(false);
 	pxAssert(fb);

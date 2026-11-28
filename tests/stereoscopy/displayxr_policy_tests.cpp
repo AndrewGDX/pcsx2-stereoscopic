@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0+
+#include "GS/DisplayXRPolicy.h"
+#include <gtest/gtest.h>
+
+TEST(DisplayXR, DetectionPreservesOrdinaryChoicesAndRetainsUnavailableSelection)
+{
+	EXPECT_EQ(DisplayXRPolicy::ModeChoices(false, 1), (std::vector<int>{0, 1, 2, 3, 4}));
+	EXPECT_EQ(DisplayXRPolicy::ModeChoices(true, 1), (std::vector<int>{5, 0, 1, 2, 3, 4}));
+	EXPECT_EQ(DisplayXRPolicy::ModeChoices(false, 5), (std::vector<int>{5, 0, 1, 2, 3, 4}));
+}
+
+TEST(DisplayXR, PermissionsPauseAndResizeDoNotChangeStereoAllocation)
+{
+	const bool render = DisplayXRPolicy::RenderStereo(true, true);
+	ASSERT_TRUE(render);
+	EXPECT_FALSE(DisplayXRPolicy::Weave(render, true, true, false, true)); // permission dialog
+	EXPECT_TRUE(DisplayXRPolicy::Weave(render, true, true, true, true));
+	EXPECT_FALSE(DisplayXRPolicy::Weave(render, true, false, true, true)); // pause menu
+	EXPECT_FALSE(DisplayXRPolicy::Weave(render, false, true, true, true)); // background
+	EXPECT_FALSE(DisplayXRPolicy::Weave(render, true, true, true, false)); // resize in flight
+	EXPECT_TRUE(DisplayXRPolicy::Weave(render, true, true, true, true)); // recovered
+	EXPECT_FALSE(DisplayXRPolicy::RenderStereo(false, true)); // runtime removed
+	EXPECT_FALSE(DisplayXRPolicy::RenderStereo(true, false)); // incompatible graphics
+}
+
+TEST(DisplayXR, NativePixelAlignmentUsesFullSurfaceAndAcceptsOddWidths)
+{
+	EXPECT_TRUE(DisplayXRPolicy::MatchesSurface(2560, 1600, 2560, 1600));
+	EXPECT_TRUE(DisplayXRPolicy::MatchesSurface(2559, 1599, 2559, 1599));
+	EXPECT_FALSE(DisplayXRPolicy::MatchesSurface(2560, 1600, 1280, 800)); // hardware scaler
+	EXPECT_FALSE(DisplayXRPolicy::MatchesSurface(2560, 1600, 1600, 2560)); // pre-rotation
+	EXPECT_FALSE(DisplayXRPolicy::MatchesSurface(2560, 1600, 2560, 1552)); // UI safe inset
+	EXPECT_FALSE(DisplayXRPolicy::MatchesSurface(0, 0, 0, 0)); // destroyed surface
+	EXPECT_FALSE(DisplayXRPolicy::MatchesSurface(1, 1, 1, 1));
+}
+
+TEST(DisplayXR, StaleOrRemovedRuntimeProbeCannotReviveAvailability)
+{
+	EXPECT_TRUE(DisplayXRPolicy::CanApplyProbe(7, 7, true, true, true));
+	EXPECT_FALSE(DisplayXRPolicy::CanApplyProbe(7, 8, true, true, true)); // Activity/permission changed
+	EXPECT_FALSE(DisplayXRPolicy::CanApplyProbe(7, 7, false, true, true)); // backgrounded
+	EXPECT_FALSE(DisplayXRPolicy::CanApplyProbe(7, 7, true, true, false)); // runtime removed on known panel
+	EXPECT_FALSE(DisplayXRPolicy::CanApplyProbe(7, 7, true, false, true));
+}

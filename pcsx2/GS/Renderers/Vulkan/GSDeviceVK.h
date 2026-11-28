@@ -95,6 +95,7 @@ public:
 		/// VK_ANDROID_external_memory_android_hardware_buffer with VK_EXT_queue_family_foreign:
 		/// remote play's frames go to the video encoder as shared buffers (GSRemotePlay.h).
 		bool vk_android_external_memory_ahb : 1;
+		bool vk_khr_timeline_semaphore : 1;
 		/// VK_EXT_descriptor_indexing with non-uniform sampled-image indexing, runtime arrays and partially bound
 		/// bindings: the run program (GSRunEmitterVK) samples each merged row's own texture from one array. Requested
 		/// wherever the driver has all three features.
@@ -526,6 +527,11 @@ private:
 	u32 m_current_frame = 0;
 
 	bool m_last_submit_failed = false;
+	bool m_dxr_capturing = false;
+	bool m_dxr_scene = false;
+	u32 m_dxr_frame = 0;
+	GSTextureVK* m_dxr_atlas = nullptr;
+	void UpdateDisplayXRSupport();
 
 	std::map<u32, VkRenderPass> m_render_pass_cache;
 	// Keyed by the pass handle, which is unique to the ops the pass was asked for.
@@ -705,6 +711,7 @@ private:
 	std::vector<VkPipeline> m_convert;
 	std::vector<VkPipeline> m_convert_s8; // depth-output converts into depth with stencil, under stencil_on_request
 	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_present{};
+	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_dxr_present{};
 	std::array<VkPipeline, 2> m_merge{};
 	std::array<VkPipeline, NUM_INTERLACE_SHADERS> m_interlace{};
 	VkPipeline m_colclip_setup_pipelines[3][2] = {}; // [depth slot][feedback_loop]
@@ -988,6 +995,7 @@ public:
 
 	PresentResult DoBeginPresent(bool frame_skip) override;
 	void EndPresent() override;
+	bool IsDisplayXRCapturing() const override { return m_dxr_capturing; }
 	bool IsPresenting() const;
 
 	bool SetGPUTimingEnabled(bool enabled) override;

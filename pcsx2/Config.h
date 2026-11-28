@@ -370,6 +370,7 @@ enum class GSStereoMode : u8
 	FullSideBySide,
 	HalfTopAndBottom,
 	FullTopAndBottom,
+	DisplayXR = 5,
 	Count
 };
 
@@ -1183,6 +1184,14 @@ struct Pcsx2Config
 		u8 PNGCompressionLevel = 1;
 
 		GSStereoMode StereoMode = GSStereoMode::HalfSideBySide;
+		// Runtime snapshot, never serialized. Changed only with the back queue drained.
+		bool StereoDisplayXRReady = false;
+		GSStereoMode GetStereoRenderMode() const
+		{
+			return StereoMode == GSStereoMode::DisplayXR ?
+			           (StereoDisplayXRReady ? GSStereoMode::HalfSideBySide : GSStereoMode::Off) :
+			           StereoMode;
+		}
 		// Experimental packed-atlas renderer. All controls can be overridden per game.
 		bool StereoPackedEnable = true;
 		bool StereoPackedIntegerReads = true;

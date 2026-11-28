@@ -270,6 +270,11 @@ class EmulationSurface(context: Context) :
         // that state is only populated when the overlay OPENS, so at game-boot layout it
         // still holds the previous game's (or global) values and the new game's override
         // would not apply until you opened the menu.
+        if (DisplayXRState.usable) {
+            NativeApp.setOutputScaleState(0, minOf(viewWidth, viewHeight))
+            holder.setSizeFromLayout()
+            return
+        }
         val effective = runCatching {
             com.armsx2.config.ConfigStore.resolveForGame(MainActivityRuntime.currentGame.value?.settingsKey)
         }.getOrElse { com.armsx2.ui.InGameOverlay.settingsState.value }

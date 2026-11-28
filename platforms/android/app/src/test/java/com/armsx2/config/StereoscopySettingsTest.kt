@@ -57,4 +57,20 @@ class StereoscopySettingsTest {
         assertEquals(90.0f, game.stereoscopy.stereoConvergence)
         assertEquals(setOf("stereoConvergence"), Settings.diff(global, game).keys().asSequence().toSet())
     }
+
+    @Test fun displayXRSelectionSurvivesGameOverridesAndNativeCommits() {
+        val global = Settings(stereoscopy = StereoscopySettings(stereoMode = "DisplayXR"))
+        assertEquals("DisplayXR", Settings.fromJson(global.toJson()).stereoscopy.stereoMode)
+        val game = Settings.merge(global, JSONObject().put("stereoMode", "Off"))
+        assertEquals("Off", game.stereoscopy.stereoMode)
+        val changes = JSONObject().put("stereoMode", "Off").put("audioVolume", 72)
+        StereoscopyStore.mergeEdits(changes, arrayOf("StereoMode"), arrayOf("DisplayXR"))
+        assertEquals("DisplayXR", Settings.merge(global, changes).stereoscopy.stereoMode)
+        StereoscopyStore.mergeEdits(changes, arrayOf("StereoMode"), arrayOf(null))
+        assertFalse(changes.has("stereoMode"))
+        assertEquals("DisplayXR", Settings.merge(global, changes).stereoscopy.stereoMode)
+        val ini = linkedMapOf<String, String>()
+        global.stereoscopy.emitted { key, _, value -> ini["EmuCore/GS/$key"] = value }
+        assertEquals("DisplayXR", Settings().readFromIni(ini).stereoscopy.stereoMode)
+    }
 }

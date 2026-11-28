@@ -14,7 +14,7 @@ MULTI_ISA_DEF(class GSSwPrimRenderFunctions;)
 
 static __fi bool IsPackedStereoEnabled()
 {
-	return GSIsHardwareRenderer() && GSConfig.StereoPackedEnable && GSConfig.StereoMode != GSStereoMode::Off;
+	return GSIsHardwareRenderer() && GSConfig.StereoPackedEnable && GSConfig.GetStereoRenderMode() != GSStereoMode::Off;
 }
 
 static __fi GSPackedStereo::Axis GetPackedStereoAxis()
@@ -24,7 +24,7 @@ static __fi GSPackedStereo::Axis GetPackedStereoAxis()
 
 static __fi GSVector2 GetStereoScaleVector2()
 {
-	if (!GSIsHardwareRenderer() || GSConfig.StereoMode == GSStereoMode::Off || GSConfig.StereoDisableCorrectSbsFramebufferSize)
+	if (!GSIsHardwareRenderer() || GSConfig.GetStereoRenderMode() == GSStereoMode::Off || GSConfig.StereoDisableCorrectSbsFramebufferSize)
 		return GSVector2(1.0f, 1.0f);
 
 	return GSVector2(2.0f, 1.0f);

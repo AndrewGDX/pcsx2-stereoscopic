@@ -109,6 +109,8 @@ public:
 	}
 
 	VkFormat GetTextureFormat() const;
+	bool SupportsDisplayXR() const { return m_supports_displayxr; }
+	bool IsDisplayXRRequested() const { return m_displayxr_requested; }
 
 	/// How many images may be acquired IN ADDITION to the one currently being presented.
 	///
@@ -172,6 +174,8 @@ private:
 
 	VkPresentModeKHR m_present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
 
+	bool m_supports_displayxr = false;
+	bool m_displayxr_requested = false;
 	DisplayRotation m_surface_rotation = DisplayRotation::Rot0; // what the surface asked for at creation
 	DisplayRotation m_pre_rotation = DisplayRotation::Rot0; // what the images were created with
 	u32 m_image_width = 0;

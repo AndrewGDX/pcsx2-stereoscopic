@@ -64,6 +64,15 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove" />
     <!-- The SDK's voice foreground service goes with them; we never start a call. -->
 
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <queries>
+        <package android:name="com.leialoft.display.config" />
+        <package android:name="org.freedesktop.monado.openxr_runtime.out_of_process" />
+        <intent><action android:name="org.khronos.openxr.OpenXRRuntimeService" /></intent>
+        <provider android:authorities="org.khronos.openxr.runtime_broker" />
+    </queries>
     <application
         android:name=".Pasx2Application"
         android:allowBackup="true"
