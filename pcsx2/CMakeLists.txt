@@ -870,7 +870,9 @@ if(USE_VULKAN)
         list(APPEND pcsx2Sources GS/DisplayXR.cpp)
         # The same static core also feeds Android's standalone GS runner. Keep the
         # optional client with the core, rather than leaving its symbols in emucore.
-        target_include_directories(PCSX2 PRIVATE
+        # Release moves DisplayXR.cpp into PCSX2_LTO. Both targets need the
+        # pinned headers, so attach them to their shared compilation flags.
+        target_include_directories(PCSX2_FLAGS INTERFACE
             "${CMAKE_CURRENT_SOURCE_DIR}/../platforms/android/app/src/main/cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/../platforms/android/app/src/main/cpp/displayxr")
     endif()

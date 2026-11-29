@@ -3926,6 +3926,7 @@ void GSDeviceVK::EndPresent()
 	m_dxr_scene = false;
 	if (m_dxr_capturing)
 	{
+		DisplayXR_DrawTestPattern(this, m_dxr_atlas);
 		vkCmdEndRenderPass(GetCurrentCommandBuffer());
 		m_dxr_atlas->TransitionToLayout(GSTextureVK::Layout::TransferSrc);
 		GSTextureVK* target = m_swap_chain->GetCurrentTexture();
@@ -7547,8 +7548,10 @@ bool GSDeviceVK::CompileImGuiPipeline()
 	gpb.SetFragmentShader(ps);
 	gpb.SetNoCullRasterizationState();
 	gpb.SetNoDepthTestState();
+	// The transparent DisplayXR UI target needs accumulated premultiplied
+	// coverage when text or another widget overlaps a translucent panel.
 	gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
-		VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD);
+		VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD);
 	AddCachedDynamicState(gpb);
 
 	m_imgui_pipeline = gpb.Create(m_device, g_vulkan_shader_cache->GetPipelineCache(), false);

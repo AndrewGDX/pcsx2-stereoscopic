@@ -25,6 +25,7 @@
 #include "common/Console.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <memory>
 #include <map>
@@ -266,6 +267,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_armsx2_runtime_DisplayXRSupport_nativ
 #include "displayxr/openxr/openxr_platform.h"
 #include "displayxr/XR_DXR_weave.h"
 #include "displayxr/XR_DXR_display_info.h"
+#include "GS/DisplayXRSubmission.h"
 namespace
 {
 	// The loader keeps the raw Context handle it's initialized with and uses it again on later calls
@@ -795,6 +797,8 @@ namespace
 		std::unique_ptr<XR> xr;
 		uint64_t sessionGeneration = 0;
 		std::shared_ptr<SharedImage> output;
+		unsigned diagnostic_frames = 0;
+		double diagnostic_weave_ms = 0, diagnostic_submit_ms = 0;
 
 		bool WaitSlot(unsigned frame)
 		{
@@ -835,7 +839,7 @@ namespace
 			}
 			output.reset();
 		}
-		bool InitSlot(Slot& slot, int width, int height)
+		bool InitSlot(Slot& slot, int width, int height, bool reset_pool = true)
 		{
 			if (slot.submitted)
 			{
@@ -911,7 +915,7 @@ namespace
 					return false;
 				}
 			}
-			return vkResetCommandPool(vk->GetDevice(), slot.pool, 0) == VK_SUCCESS;
+			return !reset_pool || vkResetCommandPool(vk->GetDevice(), slot.pool, 0) == VK_SUCCESS;
 		}
 		bool Session()
 		{
@@ -947,6 +951,9 @@ namespace
 		}
 		bool Present(int index, std::shared_ptr<Capture> capture, Geometry geo, VkImage backbuffer, VkSemaphore complete, bool allowWeave, bool& woven)
 		{
+			using Clock = std::chrono::steady_clock;
+			const bool diagnostics = DebugProperty("debug.armsx2.stereo.stats");
+			const auto submit_start = diagnostics ? Clock::now() : Clock::time_point{};
 			woven = false;
 			const int w = vk->GetWindowWidth(), h = vk->GetWindowHeight();
 			if (geo.width != w || geo.height != h || w <= 0 || h <= 0)
@@ -1030,42 +1037,20 @@ namespace
 			fdInfo.semaphore = slot.ready;
 			fdInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
 			bool ok = sessionReady && exportFd && importFd && exportFd(vk->GetDevice(), &fdInfo, &fd) == VK_SUCCESS;
-			XrWeaveWindowGeometryDXR geometryInfo{XR_TYPE_WEAVE_WINDOW_GEOMETRY_DXR};
-			geometryInfo.windowOriginOnScreen = {geo.x, geo.y};
-			geometryInfo.clientSize = {w, h};
-			geometryInfo.displayId = geo.display;
-			XrWeaveBindWindowInfoDXR bindInfo{XR_TYPE_WEAVE_BIND_WINDOW_INFO_DXR};
-			bindInfo.next = &geometryInfo;
-			XrWeaveSubmitHandlesDXR handles{XR_TYPE_WEAVE_SUBMIT_HANDLES_DXR};
-			handles.inputKind = XR_WEAVE_HANDLE_KIND_AHARDWAREBUFFER_DXR;
-			handles.overlayKind = XR_WEAVE_HANDLE_KIND_AHARDWAREBUFFER_DXR;
-			XrWeaveSubmitOverlaysDXR overlays{XR_TYPE_WEAVE_SUBMIT_OVERLAYS_DXR};
-			overlays.next = &handles;
-			overlays.overlayTexture = slot.overlay->buffer;
-			XrWeaveSubmitSyncDXR sync{XR_TYPE_WEAVE_SUBMIT_SYNC_DXR};
-			sync.next = DebugProperty("debug.armsx2.dxr.nooverlay") ? (const void*)&handles : (const void*)&overlays;
-			sync.acquireFenceFd = fd;
-			// With a rect list, the input is window-sized with each rect holding squeezed SBS, which is what we have.
-			// Without one, the runtime takes each view to be the rect's size (a 2w x h input), whatever mode it weaves in.
-			const XrRect2Di window{{0, 0}, {w, h}};
-			XrWeaveSubmitRectsDXR rects{XR_TYPE_WEAVE_SUBMIT_RECTS_DXR};
-			rects.next = &sync;
-			rects.rectCount = 1;
-			rects.rects = &window;
-			XrWeaveSubmitInfoDXR info{XR_TYPE_WEAVE_SUBMIT_INFO_DXR};
-			info.next = &rects;
-			info.inputTexture = slot.input->buffer;
-			info.rect.extent = {w, h};
-			info.firstChunk = XR_TRUE;
+			DisplayXRSubmission submission(w, h, geo.x, geo.y, geo.display, slot.input->buffer,
+				DebugProperty("debug.armsx2.dxr.nooverlay") ? nullptr : slot.overlay->buffer, fd);
 			XrWeaveOutputSyncDXR release{XR_TYPE_WEAVE_OUTPUT_SYNC_DXR};
 			release.releaseFenceFd = -1;
 			XrWeaveOutputDXR out{XR_TYPE_WEAVE_OUTPUT_DXR};
 			out.next = &release;
+			const auto weave_start = diagnostics ? Clock::now() : Clock::time_point{};
 			{
 				std::lock_guard<std::mutex> lock(xrMutex);
-				ok = ok && Succeeded(xr->bind(xr->session, &bindInfo), "xrWeaveBindWindow2DXR") &&
-				     Succeeded(xr->weave(xr->session, &info, &out), "xrWeaveSubmitDXR");
+				ok = ok && Succeeded(xr->bind(xr->session, &submission.bind), "xrWeaveBindWindow2DXR") &&
+				     Succeeded(xr->weave(xr->session, &submission.info, &out), "xrWeaveSubmitDXR");
 			}
+			if (diagnostics)
+				diagnostic_weave_ms += std::chrono::duration<double, std::milli>(Clock::now() - weave_start).count();
 			if (ok)
 			{
 				fd = -1; // The service owns it after a successful submit.
@@ -1076,15 +1061,17 @@ namespace
 					next->layout = VK_IMAGE_LAYOUT_GENERAL;
 					if (ok)
 					{
+						const bool changed = !output || output->width != next->width || output->height != next->height;
 						output = std::move(next);
-						Console.WriteLn("DisplayXR: Woven output %dx%d", output->width, output->height);
+						if (changed)
+							Console.WriteLn("DisplayXR: Woven output %dx%d", output->width, output->height);
 					}
 					else
 					{
 						Console.Error("DisplayXR: Couldn't import the woven output");
 					}
 				}
-				if (ok && (!output || out.width != (uint32_t)w || out.height != (uint32_t)h))
+				if (ok && (!output || !DisplayXRPolicy::OutputMatches(w, h, out.width, out.height, output->width, output->height)))
 				{
 					Console.Error("DisplayXR: Woven output is %dx%d, the window %dx%d", (int)out.width, (int)out.height, w, h);
 					ok = false;
@@ -1156,6 +1143,24 @@ namespace
 			}
 			presentSignal.pending = false;
 			slot.submitted = true;
+			if (diagnostics)
+			{
+				diagnostic_submit_ms += std::chrono::duration<double, std::milli>(Clock::now() - submit_start).count();
+				if (++diagnostic_frames == 60)
+				{
+					Console.WriteLn("DisplayXR: atlas=%dx%d half-SBS origin=%d,%d display=%d overlay=%u "
+						"submit_cpu_ms/frame=%.3f weave_cpu_ms/frame=%.3f",
+						w, h, geo.x, geo.y, geo.display, submission.overlays.overlayTexture != nullptr,
+						diagnostic_submit_ms / diagnostic_frames, diagnostic_weave_ms / diagnostic_frames);
+					diagnostic_frames = 0;
+					diagnostic_submit_ms = diagnostic_weave_ms = 0;
+				}
+			}
+			else
+			{
+				diagnostic_frames = 0;
+				diagnostic_submit_ms = diagnostic_weave_ms = 0;
+			}
 			woven = ok;
 			return true;
 		}
@@ -1198,7 +1203,7 @@ GSTextureVK* DisplayXR_Begin(GSDeviceVK* vk, unsigned frame, int width, int heig
 		SetStatus(DisplayXRStatus::Failed, "Couldn't create the DisplayXR session. Check runtime setup and the Vulkan driver.");
 		return nullptr;
 	}
-	if (!renderer->InitSlot(renderer->slots[frame], width, height))
+	if (!renderer->InitSlot(renderer->slots[frame], width, height, false))
 	{
 		renderer->Stop();
 		SetStatus(DisplayXRStatus::Failed, "Couldn't create DisplayXR shared buffers or sync fences.");
@@ -1227,6 +1232,31 @@ GSTextureVK* DisplayXR_Begin(GSDeviceVK* vk, unsigned frame, int width, int heig
 	capture->generation = generation.load();
 	return capture->atlas.get();
 }
+
+void DisplayXR_DrawTestPattern(GSDeviceVK* vk, GSTextureVK* atlas)
+{
+	if (!DebugProperty("debug.armsx2.dxr.testpattern"))
+		return;
+	const int w = atlas->GetWidth(), h = atlas->GetHeight(), half = w / 2;
+	// Distinct eye colors and displaced white bars isolate panel weaving from
+	// game depth heuristics. No readback, shader compilation, or extra submit.
+	for (unsigned eye = 0; eye < 2; eye++)
+	{
+		VkClearAttachment clear{};
+		clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		clear.clearValue.color.float32[eye ? 2 : 0] = 0.6f;
+		clear.clearValue.color.float32[3] = 1;
+		const int origin = eye ? half : 0, width = eye ? w - half : half;
+		const VkClearRect rect{{{origin, 0}, {static_cast<unsigned>(width), static_cast<unsigned>(h)}}, 0, 1};
+		vkCmdClearAttachments(vk->GetCurrentCommandBuffer(), 1, &clear, 1, &rect);
+		clear.clearValue.color = {{1, 1, 1, 1}};
+		const int marker_width = std::max(width / 32, 1);
+		const int x = origin + std::clamp(width / 2 + (eye ? -width / 16 : width / 16), 0, width - marker_width);
+		const VkClearRect marker{{{x, 0}, {static_cast<unsigned>(marker_width), static_cast<unsigned>(h)}}, 0, 1};
+		vkCmdClearAttachments(vk->GetCurrentCommandBuffer(), 1, &clear, 1, &marker);
+	}
+}
+
 bool DisplayXR_Present(GSDeviceVK* vk, unsigned frame, GSTextureVK* backbuffer, void* semaphore)
 {
 	auto found = renderers.find(vk);

@@ -5,6 +5,7 @@
 #include "GS/DisplayXR.h"
 #include "GS/DisplayXRPolicy.h"
 #include "StereoscopyOverlay.h"
+#include "StereoscopyDrawing.h"
 #include "GS/Renderers/Common/GSStereoPresentation.h"
 #include "GS/GS.h"
 #include "Host.h"
@@ -695,7 +696,7 @@ void StereoscopyOverlay::Render()
 			if (!position && setting->control == Control::Toggle)
 			{
 				const ImVec2 a(x + width - pad - 24 * scale, ry + 9 * scale), b(a.x + 22 * scale, a.y + 22 * scale);
-				draw->AddRect(a, b, color, 2 * scale, 2 * scale);
+				StereoscopyDrawing::AddRect(draw, a, b, color, 2 * scale, 2 * scale);
 				if (Checked(state.values[index].current))
 				{
 					draw->AddLine(ImVec2(a.x + 4 * scale, a.y + 11 * scale), ImVec2(a.x + 9 * scale, a.y + 17 * scale), color, 2 * scale);

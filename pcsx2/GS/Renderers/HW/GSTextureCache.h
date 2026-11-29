@@ -750,6 +750,7 @@ protected:
 	/// target has happened: no draw, no transfer, no new frame, no invalidation.
 	struct ReadStash
 	{
+		GSStereoDominantEye eye = GSStereoDominantEye::None;
 		bool valid = false;
 		bool used = false;
 		const Target* t = nullptr;

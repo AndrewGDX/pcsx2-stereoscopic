@@ -34,6 +34,15 @@ TEST(DisplayXR, NativePixelAlignmentUsesFullSurfaceAndAcceptsOddWidths)
 	EXPECT_FALSE(DisplayXRPolicy::MatchesSurface(1, 1, 1, 1));
 }
 
+TEST(DisplayXR, OutputMustMatchBothRuntimeMetadataAndActualImportedBuffer)
+{
+	EXPECT_TRUE(DisplayXRPolicy::OutputMatches(2560, 1600, 2560, 1600, 2560, 1600));
+	EXPECT_TRUE(DisplayXRPolicy::OutputMatches(2559, 1599, 2559, 1599, 2559, 1599));
+	EXPECT_FALSE(DisplayXRPolicy::OutputMatches(2560, 1600, 2560, 1600, 1280, 800));
+	EXPECT_FALSE(DisplayXRPolicy::OutputMatches(2560, 1600, 1280, 800, 2560, 1600));
+	EXPECT_FALSE(DisplayXRPolicy::OutputMatches(0, 0, 0, 0, 0, 0));
+}
+
 TEST(DisplayXR, StaleOrRemovedRuntimeProbeCannotReviveAvailability)
 {
 	EXPECT_TRUE(DisplayXRPolicy::CanApplyProbe(7, 7, true, true, true));

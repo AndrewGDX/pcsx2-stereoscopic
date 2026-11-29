@@ -16,6 +16,12 @@ namespace DisplayXRPolicy
 	{
 		return image_width >= 2 && image_height > 0 && view_width == image_width && view_height == image_height;
 	}
+	inline bool OutputMatches(int width, int height, unsigned reported_width, unsigned reported_height,
+		int imported_width, int imported_height)
+	{
+		return MatchesSurface(width, height, imported_width, imported_height) &&
+			reported_width == static_cast<unsigned>(width) && reported_height == static_cast<unsigned>(height);
+	}
 	inline bool CanApplyProbe(uint64_t probe_generation, uint64_t current_generation, bool foreground, bool eligible, bool installed)
 	{
 		return probe_generation == current_generation && foreground && eligible && installed;

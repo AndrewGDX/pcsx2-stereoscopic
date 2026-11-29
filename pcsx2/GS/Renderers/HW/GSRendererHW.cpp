@@ -23,15 +23,66 @@
 #include "GS/GSUtil.h"
 #include "Host.h"
 #include "common/Console.h"
+#include "common/ScopedGuard.h"
 #include "common/BitUtils.h"
 #include "common/StringUtil.h"
 #include <bit>
+#include <chrono>
+#include <cstdlib>
 #include <limits>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 extern bool FMVstarted;
 
 namespace
 {
+struct StereoDiagnostics
+{
+	using Clock = std::chrono::steady_clock;
+	bool enabled = false;
+	unsigned until_poll = 1, frames = 0;
+	u64 draws = 0, depth_draws = 0, cache_hits = 0;
+	u64 policy_mono = 0, image_effects = 0, overlays = 0, visibility_masks = 0;
+	double draw_cpu_ms = 0;
+
+	void EndFrame()
+	{
+		if (--until_poll == 0)
+		{
+			if (enabled && frames)
+			{
+				Console.WriteLn("Stereo: mode=%u packed=%u scale=%.2f separation=%.1f convergence=%.1f swap=%u "
+					"frames=%u draws=%llu depth=%llu state_hits=%llu mono_policy=%llu effects=%llu overlays=%llu visibility=%llu "
+					"draw_cpu_ms/frame=%.3f avg_device_draws=%.1f avg_copies=%.1f avg_barriers=%.1f avg_readbacks=%.1f avg_gpu_waits=%.1f",
+					static_cast<unsigned>(GSConfig.GetStereoRenderMode()), GSConfig.StereoPackedEnable, GSConfig.UpscaleMultiplier,
+					GSConfig.StereoSeparation, GSConfig.StereoConvergence, GSConfig.StereoSwapEyes, frames,
+					static_cast<unsigned long long>(draws), static_cast<unsigned long long>(depth_draws),
+					static_cast<unsigned long long>(cache_hits), static_cast<unsigned long long>(policy_mono),
+					static_cast<unsigned long long>(image_effects), static_cast<unsigned long long>(overlays),
+					static_cast<unsigned long long>(visibility_masks), draw_cpu_ms / frames,
+					g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::TextureCopies),
+					g_perfmon.Get(GSPerfMon::Barriers), g_perfmon.Get(GSPerfMon::Readbacks), g_perfmon.Get(GSPerfMon::GpuBlockingWaits));
+			}
+			bool wanted = false;
+#ifdef __ANDROID__
+			char value[PROP_VALUE_MAX]{};
+			wanted = __system_property_get("debug.armsx2.stereo.stats", value) > 0 && value[0] == '1';
+#else
+			const char* value = std::getenv("ARMSX2_STEREO_STATS");
+			wanted = value && value[0] == '1';
+#endif
+			*this = {};
+			enabled = wanted;
+			until_poll = 60;
+		}
+		if (enabled)
+			frames++;
+	}
+};
+thread_local StereoDiagnostics s_stereo_diagnostics;
+
 __fi float ComputeStereoUiDetectThresholdCutoff(int threshold)
 {
 	if (threshold < 100)
@@ -47,6 +98,7 @@ using PS_AFAIL = GSShader::PS_AFAIL;
 GSRendererHW::GSRendererHW()
 	: GSRenderer()
 {
+	s_stereo_diagnostics = {};
 	MULTI_ISA_SELECT(GSRendererHWPopulateFunctions)(*this);
 	m_mipmap = GSConfig.HWMipmap;
 	SetTCOffset();
@@ -246,6 +298,7 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 
 	// Inversion transactions are scoped to one rendered field.
 	m_stereo_shadow.Reset();
+	s_stereo_diagnostics.EndFrame();
 	GSRenderer::VSync(field, registers_written, idle_frame);
 	if (GSConfig.StereoProjectionDepth && GSConfig.GetStereoRenderMode() != GSStereoMode::Off && !idle_frame)
 		m_stereo_projection.EndFrame();
@@ -11913,8 +11966,6 @@ static constexpr u32 DRAW_STATE_CANARY = 0x7FA5A5A5u;
 
 __ri bool GSRendererHW::DrawStateEligible(const DATEOptions& date_options)
 {
-	if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
-		return false;
 	// Roads that move vertices before the derivation's own stages (the shuffles), or that read state the keys do not
 	// hold (DATE's stencil and chain): these derive in DrawPrims' own order.
 	if (m_state_caps < 0) [[unlikely]]
@@ -12011,7 +12062,8 @@ bool GSRendererHW::FillStateKeys(GSDrawRows::RegKey& r, GSDrawRows::VarKey& k, c
 	        b(static_cast<u32>(GSVector4i(m_vt.m_min.p).z) >= (1u << 23), 13) | (static_cast<u64>(m_prim_overlap) << 14) |
 	        b(((m_vt.m_max.c == GSVector4i::zero()).mask() & 0xfff) == 0xfff, 16) | b(m_vt.m_max.c.a == 0, 17) |
 	        b(depth_always_passing, 21) | (static_cast<u64>(colclip) << 24) | b(next_colclip, 26) |
-	        b(flat, 29) | b(m_sprite_edge_clamp, 30) | b(rt != nullptr, 33);
+	        b(flat, 29) | b(m_sprite_edge_clamp, 30) | b(rt != nullptr, 33) |
+	        b(rt && rt->m_texture->IsPackedStereo(), 51) | b(ds && ds->m_texture->IsPackedStereo(), 52);
 	if (rt)
 	{
 		const bool full_cover = rt->m_valid.rintersect(m_r).eq(rt->m_valid) && m_primitive_covers_without_gaps == NoGapsType::FullCover;
@@ -12108,7 +12160,7 @@ bool GSRendererHW::FillStateKeys(GSDrawRows::RegKey& r, GSDrawRows::VarKey& k, c
 		         b(tex->m_texture->IsDepthLike(), 36) | b(tex->m_from_hash_cache && tex->m_from_hash_cache->is_replacement, 37) |
 		         b(tex->m_from_target && tex->m_target_direct && tex->m_from_target->m_rt_alpha_scale, 38) |
 		         b(tex->m_32_bits_fmt, 39) | (static_cast<u64>(tex->m_TEX0.PSM) << 40) | (static_cast<u64>(tex->m_TEX0.TW) << 46) |
-		         (static_cast<u64>(tex->m_TEX0.TH) << 50);
+		         (static_cast<u64>(tex->m_TEX0.TH) << 50) | b(tex->m_texture->IsPackedStereo(), 54);
 		k.w[4] |= fbits(tex->GetScale()) << 32;
 		k.w[6] = tex->GetRegion().bits;
 		k.w[7] = static_cast<u64>(static_cast<u32>(tex->GetUnscaledSize().x)) | (static_cast<u64>(static_cast<u32>(tex->GetUnscaledSize().y)) << 32);
@@ -12766,6 +12818,17 @@ __fi void GSRendererHW::CorrectATEAlphaRange()
 
 __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* tex, const TextureMinMaxResult& tmm)
 {
+	const auto draw_start = s_stereo_diagnostics.enabled ? StereoDiagnostics::Clock::now() : StereoDiagnostics::Clock::time_point{};
+	const ScopedGuard draw_timer([draw_start] {
+		if (s_stereo_diagnostics.enabled)
+			s_stereo_diagnostics.draw_cpu_ms += std::chrono::duration<double, std::milli>(StereoDiagnostics::Clock::now() - draw_start).count();
+	});
+	// Depth feedback can temporarily render through a color attachment. Every
+	// exit, including stereo submissions and rejected effects, must resolve it.
+	const ScopedGuard depth_feedback_cleanup([] {
+		if (g_gs_device->IsDSInRTActive())
+			g_gs_device->EndDSAsRT();
+	});
 #ifdef ENABLE_OGL_DEBUG
 	const GSVector4i area_out = GSVector4i(m_vt.m_min.p.upld(m_vt.m_max.p)).rintersect(m_context->scissor.in);
 	const GSVector4i area_in = GSVector4i(m_vt.m_min.t.upld(m_vt.m_max.t));
@@ -12806,6 +12869,8 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	}
 	if (!derived_ok)
 		return;
+	if (s_stereo_diagnostics.enabled && m_draw_entry != GSDrawRows::StateTable::NONE)
+		s_stereo_diagnostics.cache_hits++;
 	const bool no_rt = derived.no_rt;
 	const float vs_scale_x = derived.vs_scale_x;
 	const float vs_scale_y = derived.vs_scale_y;
@@ -12918,7 +12983,10 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	{
 		m_draw_color_dispatch_accepted = rt && m_conf.rt == rt->m_texture && m_conf.colormask.wrgba != 0;
 		// A draw whose state came from the table hands the device that entry's cache with it.
-		if (m_draw_entry != GSDrawRows::StateTable::NONE)
+		// The table caches logical derivation only. Stereo must still run the
+		// per-draw depth policy and expand the atlas before device submission;
+		// the device's row emitter assumes single-instance, mono draws.
+		if (m_draw_entry != GSDrawRows::StateTable::NONE && GSConfig.GetStereoRenderMode() == GSStereoMode::Off)
 			g_gs_device->DrawRow(m_conf, m_states.Device(m_draw_entry));
 		else
 		{
@@ -13177,58 +13245,19 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				const float convergence = ui_detect ? 1.0f : GSConfig.StereoConvergence * GSConfig.StereoConvergence * 50.0f;
 				const float screen_depth = ui_detect ? ui_depth * 100.0f : GSConfig.StereoCloseDepthFix ? 1.0f :
 				                                                                                          0.0f;
-				const int dominant_mode = static_cast<int>(GSConfig.StereoDominantEye);
-
 				if (IsPackedStereoEnabled())
-				{
 					SubmitPackedDraw(tex, separation, convergence, screen_depth);
-					return;
-				}
-
-				{
-					const float mode = static_cast<float>(1 + dominant_mode);
-					m_conf.instance_count = 2;
-					m_conf.cb_vs.stereo_params = GSVector4(separation, convergence, screen_depth, mode);
-
-					const GSVector4i original_scissor = m_conf.scissor;
-					const GSVector4i original_drawarea = m_conf.drawarea;
-					const GSTexture* stereo_target = m_conf.rt ? m_conf.rt : m_conf.ds;
-					GSVector4i left_scissor = original_scissor;
-					GSVector4i right_scissor = original_scissor;
-					GSVector4i left_drawarea = original_drawarea;
-					GSVector4i right_drawarea = original_drawarea;
-
-					{
-						const int eye_width = stereo_target ? (stereo_target->GetWidth() / 2) : (original_scissor.width() / 2);
-						left_scissor.x = original_scissor.x / 2;
-						left_scissor.z = original_scissor.z / 2;
-						right_scissor.x = left_scissor.x + eye_width;
-						right_scissor.z = left_scissor.z + eye_width;
-
-						left_drawarea.x = original_drawarea.x / 2;
-						left_drawarea.z = original_drawarea.z / 2;
-						right_drawarea.x = left_drawarea.x + eye_width;
-						right_drawarea.z = left_drawarea.z + eye_width;
-					}
-
-					m_conf.scissor = left_scissor.runion(right_scissor);
-					m_conf.drawarea = left_drawarea.runion(right_drawarea);
-					m_conf.cb_ps.StereoClipParams = GSVector4(1.0f, 1.0f, 0.0f, 0.0f); // TODO fix 2nd and 3rd param
-					m_conf.cb_ps.StereoScissorLeft = GSVector4(static_cast<float>(left_scissor.x), static_cast<float>(left_scissor.y), static_cast<float>(left_scissor.z), static_cast<float>(left_scissor.w));
-					m_conf.cb_ps.StereoScissorRight = GSVector4(static_cast<float>(right_scissor.x), static_cast<float>(right_scissor.y), static_cast<float>(right_scissor.z), static_cast<float>(right_scissor.w));
-					m_conf.cb_ps.StereoDrawLeft = GSVector4(static_cast<float>(left_drawarea.x), static_cast<float>(left_drawarea.y), static_cast<float>(left_drawarea.z), static_cast<float>(left_drawarea.w));
-					m_conf.cb_ps.StereoDrawRight = GSVector4(static_cast<float>(right_drawarea.x), static_cast<float>(right_drawarea.y), static_cast<float>(right_drawarea.z), static_cast<float>(right_drawarea.w));
-					if (GSConfig.SaveHWConfig && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
-						GSHWDrawConfig::DumpConfig(GetDrawDumpPath("%05d_hwconfig.txt", s_n), m_conf);
-					g_gs_device->RenderHW(m_conf);
-				}
+				else
+					SubmitStereoDraw(separation, convergence, screen_depth);
 			}
 			else
 			{
 				m_conf.instance_count = 1;
 				// A mono policy still needs a complete image in each atlas eye.
-				if (IsPackedStereoEnabled() && (GSConfig.StereoRequireRtaCorrection || GSConfig.StereoFixStencilShadows1 || GSConfig.StereoFixStencilShadows2))
+				if (IsPackedStereoEnabled())
 					SubmitPackedDraw(tex, 0.0f, 0.0f, 0.0f, true);
+				else if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+					SubmitStereoDraw(0.0f, 0.0f, 0.0f);
 				else
 					g_gs_device->RenderHW(m_conf);
 			}
@@ -13239,8 +13268,35 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 		m_last_rt = rt;
 	}
 
-	if (g_gs_device->IsDSInRTActive())
-		g_gs_device->EndDSAsRT();
+}
+
+// The legacy renderer still needs two complete views when a policy suppresses
+// disparity. Keep the atlas placement independent of whether depth is enabled.
+void GSRendererHW::SubmitStereoDraw(float separation, float convergence, float screen_depth)
+{
+	m_conf.instance_count = 2;
+	m_conf.cb_vs.stereo_params = GSVector4(separation, convergence, screen_depth,
+		static_cast<float>(1 + static_cast<int>(GSConfig.StereoDominantEye)));
+	const GSTexture* target = m_conf.rt ? m_conf.rt : m_conf.ds;
+	const int eye_width = target ? target->GetWidth() / 2 : m_conf.scissor.width() / 2;
+	GSVector4i left_scissor = m_conf.scissor;
+	left_scissor.x /= 2;
+	left_scissor.z /= 2;
+	const GSVector4i right_scissor = left_scissor + GSVector4i(eye_width, 0, eye_width, 0);
+	GSVector4i left_drawarea = m_conf.drawarea;
+	left_drawarea.x /= 2;
+	left_drawarea.z /= 2;
+	const GSVector4i right_drawarea = left_drawarea + GSVector4i(eye_width, 0, eye_width, 0);
+	m_conf.scissor = left_scissor.runion(right_scissor);
+	m_conf.drawarea = left_drawarea.runion(right_drawarea);
+	m_conf.cb_ps.StereoClipParams = GSVector4(1.0f, 1.0f, 0.0f, 0.0f);
+	m_conf.cb_ps.StereoScissorLeft = GSVector4(left_scissor);
+	m_conf.cb_ps.StereoScissorRight = GSVector4(right_scissor);
+	m_conf.cb_ps.StereoDrawLeft = GSVector4(left_drawarea);
+	m_conf.cb_ps.StereoDrawRight = GSVector4(right_drawarea);
+	if (GSConfig.SaveHWConfig && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
+		GSHWDrawConfig::DumpConfig(GetDrawDumpPath("%05d_hwconfig.txt", s_n), m_conf);
+	g_gs_device->RenderHW(m_conf);
 }
 
 GSStereoProjection::Key GSRendererHW::GetStereoProjectionKey() const
@@ -13384,6 +13440,15 @@ void GSRendererHW::SubmitPackedDraw(GSTextureCache::Source* tex, float separatio
 	}
 	const bool overlay = GSConfig.StereoPackedMonoFullscreen && cover && sprite;
 	const bool visibility_mask = IsPackedScreenVisibilityMask() || IsPackedScreenVisibilityRGBMask();
+	if (s_stereo_diagnostics.enabled)
+	{
+		s_stereo_diagnostics.draws++;
+		s_stereo_diagnostics.policy_mono += mono;
+		s_stereo_diagnostics.image_effects += image_effect;
+		s_stereo_diagnostics.overlays += overlay;
+		s_stereo_diagnostics.visibility_masks += visibility_mask;
+		s_stereo_diagnostics.depth_draws += !mono && !image_effect && !overlay && !visibility_mask && separation != 0;
+	}
 	if (mono || image_effect || overlay || visibility_mask)
 	{
 		m_conf.cb_vs.stereo_depth = GSVector4::zero();

@@ -30,6 +30,56 @@ TEST(PackedStereo, MonoGeometryIsUnchanged)
 	EXPECT_FLOAT_EQ(rect.w, 40);
 }
 
+TEST(PackedStereo, NativeReadSelectsOneCompleteEyeWithoutResampling)
+{
+	for (unsigned eye = 0; eye < 2; eye++)
+	{
+		const auto full = GSPackedStereo::NativeReadPixels({0, 0, 640, 448}, 1280, 448, 1, 1, eye);
+		ASSERT_TRUE(full);
+		EXPECT_EQ(full->x, eye * 640);
+		EXPECT_EQ(full->z, (eye + 1) * 640);
+		EXPECT_EQ(full->w, 448);
+		const auto cropped = GSPackedStereo::NativeReadPixels({17, 23, 36, 45}, 1280, 448, 1, 1, eye);
+		ASSERT_TRUE(cropped);
+		EXPECT_EQ(cropped->x, 17 + eye * 640);
+		EXPECT_EQ(cropped->z - cropped->x, 19);
+		EXPECT_EQ(cropped->y, 23);
+	}
+}
+
+TEST(PackedStereo, PresentationCropsBothMarginsInsideEachEye)
+{
+	using namespace GSPackedStereo;
+	const auto left = CropEyePixels({20, 7, 1268, 441}, 1280, 0);
+	const auto right = CropEyePixels({20, 7, 1268, 441}, 1280, 1);
+	EXPECT_EQ(left.x, 20);
+	EXPECT_EQ(left.z, 628);
+	EXPECT_EQ(right.x, 660);
+	EXPECT_EQ(right.z, 1268);
+	EXPECT_EQ(left.y, right.y);
+	EXPECT_EQ(left.w, right.w);
+	// A one-column difference in an odd-sized post-processing output belongs
+	// to the second eye; cropping must never expose pixels from the other eye.
+	EXPECT_EQ(CropEyePixels({0, 0, 1281, 448}, 1281, 0).z, 640);
+	EXPECT_EQ(CropEyePixels({0, 0, 1281, 448}, 1281, 1).x, 640);
+	EXPECT_EQ(CropEyePixels({0, 0, 1281, 448}, 1281, 1).z, 1281);
+}
+
+TEST(PackedStereo, NativeReadRejectsScalingCompressionAndInvalidBounds)
+{
+	using namespace GSPackedStereo;
+	for (float scale : {0.25f, 0.5f, 0.75f, 1.25f, 2.0f, 6.0f})
+	{
+		EXPECT_FALSE(NativeReadPixels({0, 0, 640, 448}, 1280, 448, scale, 1, 0));
+		EXPECT_FALSE(NativeReadPixels({0, 0, 640, 448}, 1280, 448, 1, scale, 0));
+	}
+	EXPECT_FALSE(NativeReadPixels({0, 0, 640, 448}, 1279, 448, 1, 1, 0));
+	EXPECT_FALSE(NativeReadPixels({0, 0, 641, 448}, 1280, 448, 1, 1, 0));
+	EXPECT_FALSE(NativeReadPixels({0, 0, 640, 449}, 1280, 448, 1, 1, 0));
+	EXPECT_FALSE(NativeReadPixels({-1, 0, 640, 448}, 1280, 448, 1, 1, 0));
+	EXPECT_FALSE(NativeReadPixels({0, 0, 640, 448}, 1280, 448, 1, 1, 2));
+}
+
 TEST(StereoDirectInput, HeldButtonsNeedReleaseAfterOverlayCloses)
 {
 	StereoscopyInputCapture capture;

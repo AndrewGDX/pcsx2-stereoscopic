@@ -237,6 +237,7 @@ private:
 
 	void DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* tex, const TextureMinMaxResult& tmm);
 
+	void SubmitStereoDraw(float separation, float convergence, float screen_depth);
 	void SubmitPackedDraw(GSTextureCache::Source* tex, float separation, float convergence, float screen_depth, bool mono = false);
 	GSStereoProjection::Key GetStereoProjectionKey() const;
 	GSVector4 GetStereoProjectionDepth(GSTextureCache::Source* tex);

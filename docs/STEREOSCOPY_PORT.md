@@ -55,9 +55,10 @@ regenerating the game's INI preserves native overlay edits.
 
 The port preserves ARMSX2's fractional-scale rectangle ownership, asynchronous
 readbacks, staged Android game-settings writes, arcade identities, embedded shaders,
-and separate render-target scale for dithering/scan masks. Stereo draws bypass
-state-table reuse, copy runs, burst memoization, and native stencil-counter shortcuts
-that do not describe the stereo atlas. Mono rendering retains those optimizations.
+and separate render-target scale for dithering/scan masks. Stereo reuses the logical
+draw-state derivation, then evaluates depth and applies both eye transforms on every
+draw. The mono device row emitter, copy runs, burst memoization, and native
+stencil-counter shortcuts remain bypassed for stereo.
 
 Shared Vulkan, OpenGL, Metal and Direct3D interfaces/shaders are adapted; native iOS
 settings and the desktop Qt stereoscopy tab are outside this Android-first port.
@@ -122,3 +123,116 @@ this Android host configuration. Hardware game rendering, physical controller
 behavior, interaction with LSFG/shader chains during gameplay, and Metal/Direct3D
 runtime behavior remain unverified. Startup and offline checks do not establish
 visual parity with PCSX2.
+
+
+## Android stereo repair (2026-11-29)
+
+The repair keeps the existing mode values, separation/convergence defaults and
+saved global/game settings. It addresses these concrete paths:
+
+- Android GLES rejects `noperspective` without an optional extension. The stereo
+  interface now uses equivalent smooth interpolation for GS vertices (`w = 1`),
+  with ES 3.1 and 3.2 compilation/link checks.
+- Android's bundled ImGui 1.92.6 interprets the overlay checkbox's fifth
+  `AddRect` argument as flags. The original call aborts immediately; a versioned
+  drawing helper supports both Android's and desktop's actual APIs.
+- Depth-suppressed effects still render both eyes, including with the improved
+  packed renderer disabled. Packed submission no longer bypasses temporary
+  depth-feedback cleanup.
+- Interlace, Shade Boost, FXAA, shader-chain and presentation-resize outputs
+  retain their atlas layout. In particular, resizing an atlas into a mono-tagged
+  target previously selected one eye and expanded it over the output.
+- Cropping applies both margins separately inside each eye instead of cutting
+  a cropped atlas at its midpoint.
+- Logical draw-state caching is available to stereo. Per-draw projection/depth,
+  clipping, remapping and instancing still run after lookup; the mono device row
+  emitter stays bypassed. Source/target layout participates in cache keys.
+- Native-scale color readbacks copy the selected eye directly, including CPU
+  RGB5A1 conversion. Scaled, compressed, depth and alpha-corrected reads retain
+  their conversion paths. Read-stash reuse includes the selected eye.
+- DisplayXR validates the imported output's actual dimensions, tests the full
+  submission chain without a runtime, and builds its pinned headers in the
+  release LTO target. Native UI coverage accumulates correctly on its
+  transparent overlay target.
+
+`tests/stereoscopy` now includes the real Android and desktop ImGui draw-list
+implementations. `check_shaders.py` also links vertex/fragment interfaces and
+reflects stereo uniform offsets from SPIR-V. The GS tests record real renderer
+commands on the None backend to compare cached and uncached stereo, two-eye
+submission, presentation copies and readbacks without BIOS or games.
+
+The source depth formula and defaults match the PCSX2 reference. No universal
+Android depth multiplier or stronger preset was introduced. Physical depth and
+performance still require the tester comparison below.
+
+### Tester comparison
+
+Use the same game, save/scene, renderer/driver and settings in each row. Record
+emulation speed as well as FPS; report GPU/device, APK version and runtime version.
+
+| Output | Checks |
+| --- | --- |
+| Off | Baseline speed at 100%, 25%, and the previously working upscale |
+| Half/Full SBS and TAB | Both complete eyes, visible disparity, swap, cropped borders; repeat at 100% and 25% |
+| Stereo overlay | Open directly from the paused session menu, adjust depth, close/reopen; repeat pause/resume and confirm saved scope |
+| DisplayXR passthrough | Complete atlas halves; compare with ordinary Half SBS |
+| DisplayXR test pattern | Red left / blue right views with displaced white bars; disable pattern after this check |
+| DisplayXR woven | Both eyes lit, depth, tracking, overlays, both orientations, background/resume, retry and runtime loss |
+
+Enable the opt-in diagnostics in [DISPLAYXR.md](DISPLAYXR.md) while collecting a
+short reproduction. A low depth-draw count points to classification/settings;
+large CPU draw or weave times identify a different bottleneck than pixel fill.
+No local emulator startup result establishes physical-panel correctness or a
+specific game-speed improvement.
+
+### Repair validation
+
+- Standalone policy/submission tests: **37 passed**. Actual bundled ImGui tests:
+  **2 Android and 1 desktop passed**, including reproduction of the original
+  Android assertion and the corrected draw path at multiple UI scales.
+- Emulator-linked stereoscopy configuration, input and depth tests: **44 passed**.
+- Renderer/texture/presentation regression selection: **249 passed**, including
+  all 7 new stereo draw tests. Tests use the None backend and record commands;
+  they do not verify GPU pixels or measure device performance.
+- Android unit tests: **495 passed, 9 skipped**, no failures (504 total).
+- Offline shaders: **480 compiled variants and 48 linked vertex/fragment
+  interfaces passed** across Vulkan, desktop OpenGL, GLES 3.1 and GLES 3.2.
+  SPIR-V reflection also verifies stereo constant-buffer member offsets against
+  the C++ layout assertions.
+
+The host-linked tests required a temporary Clang VFS adapter for unrelated stale
+x86 FPU field names and a missing FPU-hack macro in this checkout. The adapter
+lives under `/tmp/armsx2-stereo-host-test-adapter`, is not part of the patch and
+does not change the GS sources. No EE/JIT execution was tested through it. The
+entire host test suite is not claimed to pass: an unrelated software-palette
+test aborted, and the exhaustive parser stress selection was stopped. The
+reported 249-test selection excludes the software-palette suite.
+
+Earlier debug/release repair builds passed AVD installation, frontend startup
+and background/resume checks. The user stopped the AVD before the final GLES
+shader corrections; it was left stopped. The final shader-corrected artifacts
+have build/offline validation only. BIOS/game execution, physical-panel output,
+eye tracking, overlay appearance during gameplay and speed improvements require
+external tester confirmation.
+
+
+### Repair artifacts
+
+Both GitHub APKs built successfully with Java 21, NDK 29 and the temporary SDK
+CMake 3.22.1 override. The release core uses LTO. Version
+`2.6.1-stereo-repair1`, package `com.armsx2.stereoscopic`, label
+`ARMCSX2-stereoscopic`, ARM64 only, minimum API 26. Both are signed with the
+repository's debug signing configuration, including the release variant.
+Signatures verify with `apksigner`. The final GLES shader sources were verified
+byte-for-byte inside each APK's native core. The optional OpenXR loader is
+packaged, all eight DisplayXR JNI exports are present, and the core retains no
+direct OpenXR loader dependency.
+
+Files are in `platforms/android/app/build/outputs/apk/github/{release,debug}/`;
+each APK has an adjacent `.apk.sha256` file. Use the release APK for speed
+comparisons and the debug APK when collecting assertions/crash reports.
+
+| Variant | File | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Release | `ARMCSX2-stereoscopic-stereo-repair1-release.apk` | 60,629,340 | `8f6dc9d8077844d6142b5cc6b0c0e370a7b47f600be48c1903920c65339d1a62` |
+| Debug | `ARMCSX2-stereoscopic-stereo-repair1-debug.apk` | 95,559,232 | `acf070acfcb64fea36fb65e6e2e6e1e623af16e4cf715d66a9bdc75e25678547` |

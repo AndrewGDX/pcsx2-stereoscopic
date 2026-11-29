@@ -1197,7 +1197,7 @@ bool ImGuiManager::HasPresentableOverlayContent()
 	if (!s_osd_active_messages.empty())
 		return true;
 
-	return FullscreenUI::HasActiveWindow() || ImGuiFullscreen::HasActiveNotifications();
+	return StereoscopyOverlay::IsOpen() || FullscreenUI::HasActiveWindow() || ImGuiFullscreen::HasActiveNotifications();
 }
 
 float ImGuiManager::GetGlobalScale()

@@ -5,8 +5,8 @@
 //
 // Scaled dither (Dithering = 1) indexes the 4x4 matrix by the NATIVE pixel that owns each device
 // pixel, and at a fractional scale rotates the matrix by a phase chosen for that scale. Both are
-// questions about the render target's grid. The pixel shader constant ScaleFactor carries two
-// scales: x and y are the TEXTURE's (they address the texture), z is the render target's. A texture
+// questions about the render target's grid. ScaleFactor addresses texture/depth samples, while
+// RenderTargetScale carries the render target's grid independently of stereo packing. A texture
 // read from GS memory is at scale 1 whatever the upscale, so a dither that took its scale from x
 // indexed the matrix per device pixel and picked the phase for 1x on every memory-textured draw,
 // while an untextured draw in the same frame took the target's scale -- two dither patterns side
@@ -76,7 +76,7 @@ TEST_F(GSDitherScale, AMemoryTexturedDrawDithersOnTheTargetsGrid)
 
 	// The premise: the texture is at 1x and the target at 1.5x.
 	ASSERT_EQ(m_device->m_cb_ps.ScaleFactor.x * 16.0f, 1.0f);
-	ASSERT_EQ(m_device->m_cb_ps.ScaleFactor.z, 1.5f);
+	ASSERT_EQ(m_device->m_cb_ps.RenderTargetScale.x, 1.5f);
 
 	// Every whole scale takes phase 0 (no matrix cell is wider than another there), so a 0 here is
 	// the phase for the texture's 1x. The standard matrix at 1.5x rotates by a non-zero phase.
@@ -92,9 +92,9 @@ TEST_F(GSDitherScale, TexturedAndUntexturedDrawsAgree)
 
 	DitheredDraw(false);
 	const u32 untextured_phase = m_device->m_cb_ps.DitherPhase;
-	const float untextured_scale = m_device->m_cb_ps.ScaleFactor.z;
+	const float untextured_scale = m_device->m_cb_ps.RenderTargetScale.x;
 
 	DitheredDraw(true);
 	EXPECT_EQ(m_device->m_cb_ps.DitherPhase, untextured_phase);
-	EXPECT_EQ(m_device->m_cb_ps.ScaleFactor.z, untextured_scale);
+	EXPECT_EQ(m_device->m_cb_ps.RenderTargetScale.x, untextured_scale);
 }

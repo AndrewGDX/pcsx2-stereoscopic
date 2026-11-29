@@ -162,6 +162,10 @@ namespace GSHWDrawHarness
 			m_alpha_test = config.alpha_test;
 			m_logic_op_split = config.logic_op_split;
 			m_date_copy = config.date_copy;
+			m_instances = config.instance_count;
+			m_scissor = config.scissor;
+			m_drawarea = config.drawarea;
+			m_target_size = (config.rt ? config.rt : config.ds)->GetSize();
 		}
 
 		/// The feature bits the renderer reads per draw, for a test that puts the device on a road
@@ -189,10 +193,16 @@ namespace GSHWDrawHarness
 		GSHWDrawConfig::AlphaTestMode m_alpha_test = GSHWDrawConfig::AlphaTestMode::NONE;
 		u32 m_logic_op_split = 0;
 		u8 m_date_copy = 0;
+		u32 m_instances = 0;
+		GSVector4i m_scissor = {};
+		GSVector4i m_drawarea = {};
+		GSVector2i m_target_size = {};
 	};
 
 	class Renderer final : public GSRendererHW
 	{
+	public:
+		void FinishDraw() { Flush(GSFlushReason::VSYNC); }
 	};
 
 	class Fixture : public ::testing::Test
@@ -205,6 +215,9 @@ namespace GSHWDrawHarness
 			// The renderer reads GSConfig in its constructor, so a test that wants a different value
 			// sets it before calling BringUp().
 			GSConfig.Renderer = GSRendererType::VK;
+			// Existing rasterizer tests describe one GS image. Stereo tests opt in
+			// explicitly rather than inheriting the Android app's fresh default.
+			GSConfig.StereoMode = GSStereoMode::Off;
 			GSConfig.UpscaleMultiplier = 2.0f;
 			GSConfig.HWDownloadMode = GSHardwareDownloadMode::Disabled;
 			GSConfig.BackThreadResolved = false;

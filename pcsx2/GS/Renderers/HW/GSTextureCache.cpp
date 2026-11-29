@@ -8633,14 +8633,19 @@ GSTextureCache::ReadIssue GSTextureCache::IssueRead(Target* t, const GSVector4i&
 	const bool packed_read = IsPackedStereoEnabled() && t->m_texture->IsPackedStereo();
 	const GSVector4 src(GSVector4(r) * (packed_read ? GetStereoScaleVector4(t->m_scale) : GSVector4(t->m_scale)) / GSVector4(t->m_texture->GetSize()).xyxy());
 	const GSVector4i drc(0, 0, r.width(), r.height());
+	const unsigned read_eye = GSConfig.StereoDominantEye == GSStereoDominantEye::Right ? 1 : 0;
+	const GSVector2 eye_scale = GetStereoScaleVector2(t->m_scale) * GSVector2(0.5f, 1.0f);
+	const auto native_eye = packed_read ? GSPackedStereo::NativeReadPixels({r.x, r.y, r.z, r.w},
+		t->m_texture->GetWidth(), t->m_texture->GetHeight(), eye_scale.x, eye_scale.y, read_eye) : std::nullopt;
+	const bool native_pixels = t->m_scale == 1.0f && (!packed_read || native_eye.has_value());
 
 	// A 16-bit color readback at native scale doesn't need the GPU format-convert pass:
 	// copy the RGBA8 target directly and pack to RGB5A1 on the CPU below. The StretchRect
 	// pass otherwise sits inside the synchronous readback window (submit -> fence wait),
 	// where a whole extra render pass costs far more than packing a small rect on the CPU
 	// (games that read back every frame pay it 3+ times per frame, e.g. OutRun 2006).
-	const bool cpu_convert_rgb5a1 = !packed_read && ps_shader == ShaderConvert::RGB5A1_TO_16_BITS &&
-		t->m_type == RenderTarget && t->m_scale == 1.0f &&
+	const bool cpu_convert_rgb5a1 = native_pixels && ps_shader == ShaderConvert::RGB5A1_TO_16_BITS &&
+		t->m_type == RenderTarget &&
 		t->m_texture->GetFormat() == GSTexture::Format::Color;
 	if (cpu_convert_rgb5a1)
 	{
@@ -8649,7 +8654,7 @@ GSTextureCache::ReadIssue GSTextureCache::IssueRead(Target* t, const GSVector4i&
 	}
 
 	const bool direct_read =
-		!packed_read && ((t->m_type == RenderTarget && t->m_scale == 1.0f && ps_shader == ShaderConvert::COPY) || cpu_convert_rgb5a1);
+		native_pixels && ((t->m_type == RenderTarget && ps_shader == ShaderConvert::COPY) || cpu_convert_rgb5a1);
 
 	// GSHardwareDownloadMode::Asynchronous: issue the copy into a throwaway staging texture
 	// and retire it at a later VSync, so nothing here ever waits on a fence.
@@ -8715,7 +8720,8 @@ GSTextureCache::ReadIssue GSTextureCache::IssueRead(Target* t, const GSVector4i&
 
 	if (direct_read)
 	{
-		dltex->get()->CopyFromTexture(drc, t->m_texture, r, 0, true);
+		const GSVector4i source_rect = native_eye ? GSVector4i(native_eye->x, native_eye->y, native_eye->z, native_eye->w) : r;
+		dltex->get()->CopyFromTexture(drc, t->m_texture, source_rect, 0, true);
 	}
 	else
 	{
@@ -8937,6 +8943,7 @@ void GSTextureCache::StashRead(Target* t)
 	st.scale = t->m_scale;
 	st.rta = t->m_rt_alpha_scale;
 	st.cpu_convert_rgb5a1 = op.cpu_convert_rgb5a1;
+	st.eye = GSConfig.StereoDominantEye;
 	st.draw = g_gs_renderer->s_n;
 	st.transfer = g_gs_renderer->s_transfer_n;
 	st.frame = static_cast<u64>(g_perfmon.GetFrame());
@@ -8950,7 +8957,7 @@ bool GSTextureCache::ServeReadFromStash(Target* t, const GSVector4i& r, u32 writ
 	if (!st.valid || st.t != t || st.bytes.empty())
 		return false;
 	if (st.texture != t->m_texture || st.TEX0.U64 != t->m_TEX0.U64 || !st.r.eq(r) || st.write_mask != write_mask ||
-		st.scale != t->m_scale || st.rta != t->m_rt_alpha_scale || st.draw != g_gs_renderer->s_n ||
+		st.scale != t->m_scale || st.rta != t->m_rt_alpha_scale || st.eye != GSConfig.StereoDominantEye || st.draw != g_gs_renderer->s_n ||
 		st.transfer != g_gs_renderer->s_transfer_n || st.frame != static_cast<u64>(g_perfmon.GetFrame()))
 	{
 		st.valid = false;

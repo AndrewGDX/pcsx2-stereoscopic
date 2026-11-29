@@ -9,7 +9,34 @@ add_executable(stereoscopy_policy_tests
     ../ctest/core/GS/stereoscopy_projection_tests.cpp
     ../ctest/core/GS/stereoscopy_shadow_tests.cpp
     packed_stereo_tests.cpp
-    displayxr_policy_tests.cpp)
-target_include_directories(stereoscopy_policy_tests PRIVATE "${ARMSX2_ROOT}/pcsx2")
+    displayxr_policy_tests.cpp
+    displayxr_submission_tests.cpp)
+target_include_directories(stereoscopy_policy_tests PRIVATE "${ARMSX2_ROOT}/pcsx2"
+    "${ARMSX2_ROOT}/platforms/android/app/src/main/cpp"
+    "${ARMSX2_ROOT}/platforms/android/app/src/main/cpp/displayxr")
 target_link_libraries(stereoscopy_policy_tests PRIVATE gtest)
 add_test(NAME stereoscopy_policy_tests COMMAND stereoscopy_policy_tests)
+
+# Compile against both bundled APIs: desktop-only tests cannot catch Android's
+# older AddRect(flags, thickness) signature. Fonts are intentionally unused.
+foreach(api IN ITEMS android desktop)
+    if(api STREQUAL "android")
+        set(imgui_dir "${ARMSX2_ROOT}/platforms/android/app/src/main/cpp/3rdparty/imgui")
+    else()
+        set(imgui_dir "${ARMSX2_ROOT}/3rdparty/imgui")
+    endif()
+    add_executable(stereo_overlay_${api}_tests
+        overlay_drawing_tests.cpp
+        "${imgui_dir}/src/imgui.cpp"
+        "${imgui_dir}/src/imgui_draw.cpp"
+        "${imgui_dir}/src/imgui_tables.cpp"
+        "${imgui_dir}/src/imgui_widgets.cpp")
+    target_include_directories(stereo_overlay_${api}_tests PRIVATE
+        "${ARMSX2_ROOT}/pcsx2" "${imgui_dir}/include" "${imgui_dir}/src")
+    target_link_libraries(stereo_overlay_${api}_tests PRIVATE gtest)
+    # Assertions reproduce the shipped debug APK's immediate overlay abort.
+    if(NOT MSVC)
+        target_compile_options(stereo_overlay_${api}_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME stereo_overlay_${api}_tests COMMAND stereo_overlay_${api}_tests)
+endforeach()

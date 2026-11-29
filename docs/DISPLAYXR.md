@@ -145,11 +145,28 @@ reports.
 ```sh
 adb shell setprop debug.armsx2.dxr.passthrough 1
 adb shell setprop debug.armsx2.dxr.nooverlay 1
+adb shell setprop debug.armsx2.dxr.testpattern 1
+adb shell setprop debug.armsx2.stereo.stats 1
 # Set each property to 0 to restore ordinary output.
 ```
 
 Passthrough displays the submitted half-SBS input. No-overlay omits only the native UI
-submission, not Compose layers. Both switches take effect without rebuilding.
+submission, not Compose layers. These switches take effect without rebuilding.
+
+`testpattern` replaces only the captured game atlas with red (left) and blue
+(right) views and displaced white bars. Use it together with passthrough to
+check eye layout, then turn passthrough off to isolate panel weaving from game
+depth. It requires an active DisplayXR session. Turn the pattern off before
+evaluating actual game depth or performance.
+
+`stereo.stats` logs a summary approximately every 60 fields: effective
+mode, scale, separation/convergence, stereo draws and depth-suppression reasons,
+logical state-cache hits, GS draw CPU time, and existing averaged device counters.
+DisplayXR additionally reports atlas/window geometry and CPU submission/weave
+time. These are CPU timings, not GPU execution time or a physical-panel latency
+measurement. On a host build the equivalent setting is `ARMSX2_STEREO_STATS=1`.
+All diagnostic switches default off; set each Android property back to `0` to
+disable it. Diagnostics do not modify saved settings.
 
 The runtime's atlas-capture trigger for the default app identity is:
 
@@ -163,6 +180,10 @@ messages use the `DisplayXR` logcat tag. Include ARMSX2's exported emulog, logca
 through the failure, APK checksum/version, runtime version and passthrough/no-overlay states.
 
 ## Local validation record
+
+This records the original DisplayXR test build. For the subsequent Android
+stereo repair, artifacts and checks, see
+[Android stereo repair](STEREOSCOPY_PORT.md#android-stereo-repair-2026-11-29).
 
 Testing artifact: `ARMCSX2-stereoscopic-DisplayXR-test1.apk` in
 `platforms/android/app/build/outputs/apk/github/debug/`, with an adjacent `.apk.sha256` file.

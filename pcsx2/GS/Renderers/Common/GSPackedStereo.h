@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
 // Coordinate transforms shared by cache transfers and shader constant setup.
 // Pixels are in the legacy, full-atlas-scaled logical space until resolved here.
@@ -21,6 +22,35 @@ struct Rect
 {
 	float x, y, z, w;
 };
+
+struct PixelRect
+{
+	int x, y, z, w;
+};
+
+// Presentation crops are margins in atlas pixels, not a rectangle to split
+// down its midpoint. Apply both margins independently inside each eye.
+inline PixelRect CropEyePixels(PixelRect crop, int width, unsigned eye)
+{
+	const int origin = eye == 0 ? 0 : width / 2;
+	const int eye_width = eye == 0 ? width / 2 : width - width / 2;
+	const int left = std::clamp(crop.x, 0, std::max(eye_width - 1, 0));
+	const int right = std::clamp(eye_width - (width - crop.z), left, eye_width);
+	return {origin + left, crop.y, origin + right, crop.w};
+}
+
+// A native-resolution eye is an ordinary contiguous image inside the atlas.
+// Read it directly instead of drawing a conversion pass before every download.
+// Compressed or fractional-scale eyes must retain the resampling path.
+inline std::optional<PixelRect> NativeReadPixels(PixelRect r, int width, int height,
+	float eye_scale_x, float eye_scale_y, unsigned eye)
+{
+	if (eye > 1 || width < 2 || (width & 1) || eye_scale_x != 1.0f || eye_scale_y != 1.0f ||
+		r.x < 0 || r.y < 0 || r.x >= r.z || r.y >= r.w || r.z > width / 2 || r.w > height)
+		return std::nullopt;
+	const int origin = static_cast<int>(eye) * (width / 2);
+	return PixelRect{r.x + origin, r.y, r.z + origin, r.w};
+}
 
 inline Rect Pixels(Rect r, Axis axis, float width, float height, unsigned eye)
 {

@@ -137,7 +137,7 @@ in SHADER
 	#else
 		flat vec4 c;
 	#endif
-	noperspective vec2 stereo_pos;
+	vec2 stereo_pos; // Matches the GLES-compatible w=1 vertex output.
 	flat float stereo_eye;
 
 	float inv_cov; // We use the inverse to make it simpler to interpolate.

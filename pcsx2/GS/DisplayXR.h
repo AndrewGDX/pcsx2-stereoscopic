@@ -34,6 +34,8 @@ void DisplayXR_Stop(GSDeviceVK* device);
 void DisplayXR_Destroy(GSDeviceVK* device);
 // Begin returns an offscreen atlas, or nullptr for ordinary mono presentation.
 GSTextureVK* DisplayXR_Begin(GSDeviceVK* device, unsigned frame, int width, int height);
+// Optional diagnostic pattern, recorded inside the active atlas render pass.
+void DisplayXR_DrawTestPattern(GSDeviceVK* device, GSTextureVK* atlas);
 // After the main queue submission, before ordinary swapchain presentation.
 bool DisplayXR_Present(GSDeviceVK* device, unsigned frame, GSTextureVK* backbuffer, void* semaphore);
 #else
@@ -52,5 +54,6 @@ inline void DisplayXR_Update() {}
 inline void DisplayXR_Stop(GSDeviceVK*) {}
 inline void DisplayXR_Destroy(GSDeviceVK*) {}
 inline GSTextureVK* DisplayXR_Begin(GSDeviceVK*, unsigned, int, int) { return nullptr; }
+inline void DisplayXR_DrawTestPattern(GSDeviceVK*, GSTextureVK*) {}
 inline bool DisplayXR_Present(GSDeviceVK*, unsigned, GSTextureVK*, void*) { return true; }
 #endif

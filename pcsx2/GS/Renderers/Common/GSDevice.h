@@ -1169,6 +1169,11 @@ struct alignas(16) GSHWDrawConfig
 		}
 	};
 
+	// Paired with the SPIR-V reflection checks in tests/stereoscopy/check_shaders.py.
+	static_assert(offsetof(VSConstantBuffer, stereo_params) == 48);
+	static_assert(offsetof(VSConstantBuffer, stereo_depth) == 64);
+	static_assert(sizeof(VSConstantBuffer) == 80);
+
 	struct alignas(16) VSPushConstants
 	{
 		u32 base_vertex;
@@ -1290,6 +1295,10 @@ struct alignas(16) GSHWDrawConfig
 			return true;
 		}
 	};
+	static_assert(offsetof(PSConstantBuffer, StereoRemap) == 304);
+	static_assert(offsetof(PSConstantBuffer, StereoTarget) == 416);
+	static_assert(sizeof(PSConstantBuffer) == 432);
+
 	// For hardware rendering backends
 	// TFX pipeline key layout: begin. cmake/GSKeyLayoutId.cmake hashes what lies between these markers to name
 	// the recorded key lists (GSDeviceVK::SetGameIdentity): a change here means old keys describe other pipelines.

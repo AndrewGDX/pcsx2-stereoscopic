@@ -1734,9 +1734,11 @@ void GSRenderer::PresentFrameTexture(GSTexture* current, const GSVector4i& src_r
 	GSVector2i left_src_size, right_src_size;
 
 	{
-		const int src_mid_x = src_rect.x + (src_rect.width() / 2);
-		src_rect_left = GSVector4i(src_rect.x, src_rect.y, src_mid_x, src_rect.w);
-		src_rect_right = GSVector4i(src_mid_x, src_rect.y, src_rect.z, src_rect.w);
+		const GSPackedStereo::PixelRect crop{src_rect.x, src_rect.y, src_rect.z, src_rect.w};
+		const auto left = GSPackedStereo::CropEyePixels(crop, current->GetWidth(), 0);
+		const auto right = GSPackedStereo::CropEyePixels(crop, current->GetWidth(), 1);
+		src_rect_left = GSVector4i(left.x, left.y, left.z, left.w);
+		src_rect_right = GSVector4i(right.x, right.y, right.z, right.w);
 		left_src_size = GSVector2i(current->GetWidth() / 2, current->GetHeight());
 		right_src_size = GSVector2i(current->GetWidth() - left_src_size.x, current->GetHeight());
 	}
