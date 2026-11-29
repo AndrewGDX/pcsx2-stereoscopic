@@ -5073,6 +5073,11 @@ void GSDeviceVK::DrawIndexedPrimitive(int offset, int count, u32 instance_count)
 {
 	pxAssert(offset + count <= (int)m_index.count);
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	// The driver's run ABI has no instance count and always draws one instance.
+	// Stereo needs both instances, including when a mono policy disables disparity.
+	// FlushRun also binds the state ApplyTFXState deferred for this open group.
+	if (m_run_group_open && instance_count != 1)
+		FlushRun();
 	if (m_run_group_open)
 	{
 		// The state ApplyTFXState took for the run, and this draw: one group.
