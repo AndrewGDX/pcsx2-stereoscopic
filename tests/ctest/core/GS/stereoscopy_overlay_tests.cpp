@@ -174,8 +174,10 @@ TEST(StereoscopyOverlay, AddsBothDefaultsOnceAndPreservesCustomBindings)
 	StereoscopyOverlay::MigrateHotkey(settings);
 	auto bindings = settings.GetStringList("Hotkeys", StereoscopyOverlay::HOTKEY);
 	ASSERT_EQ(bindings.size(), 2u);
-	EXPECT_EQ(bindings[0], "Keyboard/Control & Keyboard/Shift & Keyboard/F1");
-	EXPECT_EQ(bindings[1], StereoscopyOverlay::PAD_CHORD);
+	// MemorySettingsInterface stores equivalent keys in an unordered multimap. (AI-assisted)
+	const std::set<std::string> actual_bindings(bindings.begin(), bindings.end());
+	EXPECT_EQ(actual_bindings, (std::set<std::string>{"Keyboard/Control & Keyboard/Shift & Keyboard/F1",
+								   StereoscopyOverlay::PAD_CHORD}));
 	settings.SetStringList("Hotkeys", StereoscopyOverlay::HOTKEY, {"Keyboard/F12"});
 	StereoscopyOverlay::MigrateHotkey(settings);
 	EXPECT_EQ(settings.GetStringList("Hotkeys", StereoscopyOverlay::HOTKEY), std::vector<std::string>{"Keyboard/F12"});
