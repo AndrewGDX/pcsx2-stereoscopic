@@ -49,3 +49,26 @@ TEST(DisplayXRSubmission, NoOverlayStillIncludesHandleKindsAndAcquireFence)
 	EXPECT_EQ(handles->type, XR_TYPE_WEAVE_SUBMIT_HANDLES_DXR);
 	EXPECT_EQ(handles->inputKind, XR_WEAVE_HANDLE_KIND_AHARDWAREBUFFER_DXR);
 }
+
+TEST(DisplayXRSubmission, UnchangedOverlayIsDeclaredOnlyWithAnOverlay)
+{
+	int atlas, overlay;
+	DisplayXRSubmission reused(2560, 1600, 0, 0, 0, &atlas, &overlay, 42, true);
+	const auto* rects = static_cast<const XrWeaveSubmitRectsDXR*>(reused.info.next);
+	const auto* sync = static_cast<const XrWeaveSubmitSyncDXR*>(rects->next);
+	const auto* ui = static_cast<const XrWeaveSubmitOverlaysDXR*>(sync->next);
+	ASSERT_EQ(ui->type, XR_TYPE_WEAVE_SUBMIT_OVERLAYS_DXR);
+	const auto* handles = static_cast<const XrWeaveSubmitHandlesDXR*>(ui->next);
+	const auto* unchanged = static_cast<const XrWeaveSubmitOverlayUnchangedDXR*>(handles->next);
+	ASSERT_NE(unchanged, nullptr);
+	EXPECT_EQ(unchanged->type, XR_TYPE_WEAVE_SUBMIT_OVERLAY_UNCHANGED_DXR);
+	EXPECT_EQ(unchanged->overlayUnchanged, XR_TRUE);
+	EXPECT_EQ(unchanged->next, nullptr);
+
+	// Without an overlay there is nothing to declare unchanged.
+	DisplayXRSubmission none(2560, 1600, 0, 0, 0, &atlas, nullptr, 42, true);
+	const auto* none_sync = static_cast<const XrWeaveSubmitSyncDXR*>(static_cast<const XrWeaveSubmitRectsDXR*>(none.info.next)->next);
+	const auto* none_handles = static_cast<const XrWeaveSubmitHandlesDXR*>(none_sync->next);
+	ASSERT_EQ(none_handles->type, XR_TYPE_WEAVE_SUBMIT_HANDLES_DXR);
+	EXPECT_EQ(none_handles->next, nullptr);
+}

@@ -727,6 +727,7 @@ void GSDevice::UpdateImGuiTextures()
 				}
 				[[fallthrough]];
 			case ImTextureStatus_WantUpdates:
+				m_imgui_texture_uploads++;
 				if (GSTexture* gs_tex = static_cast<GSTexture*>(im_tex->BackendUserData))
 				{
 					// If we fell through from WantCreate, then we are uploading the full size

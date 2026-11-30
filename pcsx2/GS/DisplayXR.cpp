@@ -750,6 +750,9 @@ namespace
 		std::unique_ptr<GSTextureVK> atlas;
 		Geometry geometry;
 		uint64_t generation = 0;
+		// Whether this frame's UI pass drew anything, and a hash of what it drew.
+		bool overlay = true, overlay_known = false;
+		uint64_t overlay_hash = 0;
 	};
 	class Renderer
 	{
@@ -798,9 +801,10 @@ namespace
 		// DisplayXR caches only the most recently imported input and overlay.
 		// Keep their identities stable; slots retain old pairs across a resize.
 		std::shared_ptr<SharedImage> input, overlay, output;
+		DisplayXRPolicy::OverlayReuse overlayReuse;
 		VkSemaphore inputsAvailable = VK_NULL_HANDLE;
 		bool inputsPending = false;
-		unsigned diagnostic_frames = 0;
+		unsigned diagnostic_frames = 0, diagnostic_overlay_copies = 0, diagnostic_overlay_reuses = 0;
 		double diagnostic_weave_ms = 0, diagnostic_submit_ms = 0;
 
 		bool WaitSlot(unsigned frame)
@@ -841,6 +845,7 @@ namespace
 				xr.reset();
 			}
 			windowBinding.Reset();
+			overlayReuse.Reset();
 			if (inputsAvailable)
 				vkDestroySemaphore(vk->GetDevice(), inputsAvailable, nullptr);
 			inputsAvailable = VK_NULL_HANDLE;
@@ -932,6 +937,7 @@ namespace
 					return false;
 				input = std::move(nextInput);
 				overlay = std::move(nextOverlay);
+				overlayReuse.Reset();
 			}
 			slot.input = input;
 			slot.overlay = overlay;
@@ -989,6 +995,13 @@ namespace
 			}
 			slot.capture = std::move(capture);
 			auto* fb = slot.capture->atlas.get();
+			// Empty UI: no overlay at all. Unchanged UI: the shared buffer already
+			// holds it, so skip the copy and let the runtime reuse its filtered copy.
+			const bool chainOverlay = slot.capture->overlay && !DebugProperty("debug.armsx2.dxr.nooverlay");
+			const bool overlayUnchanged =
+				chainOverlay && slot.capture->overlay_known && overlayReuse.Unchanged(slot.capture->overlay_hash);
+			const bool copyOverlay = chainOverlay && !overlayUnchanged;
+			SharedImage* const targets[] = {slot.input.get(), copyOverlay ? slot.overlay.get() : nullptr};
 			const uint32_t family = vk->GetGraphicsQueueFamilyIndex();
 			VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 			begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -998,18 +1011,23 @@ namespace
 			}
 			Barrier(slot.cmd[0], fb->GetImage(), fb->GetVkLayout(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 			Barrier(slot.cmd[0], backbuffer, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-			for (auto* target : {slot.input.get(), slot.overlay.get()})
+			for (auto* target : targets)
 			{
+				if (!target)
+					continue;
 				Barrier(slot.cmd[0], target->image, target->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 					target->layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_QUEUE_FAMILY_IGNORED : VK_QUEUE_FAMILY_FOREIGN_EXT,
 					target->layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_QUEUE_FAMILY_IGNORED : family);
 			}
 			Blit(slot.cmd[0], fb->GetImage(), w, h, slot.input->image, w, h);
-			Blit(slot.cmd[0], backbuffer, w, h, slot.overlay->image, w, h);
+			if (copyOverlay)
+				Blit(slot.cmd[0], backbuffer, w, h, slot.overlay->image, w, h);
 			Barrier(slot.cmd[0], fb->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fb->GetVkLayout());
 			Barrier(slot.cmd[0], backbuffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-			for (auto* target : {slot.input.get(), slot.overlay.get()})
+			for (auto* target : targets)
 			{
+				if (!target)
+					continue;
 				Barrier(slot.cmd[0], target->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, family, VK_QUEUE_FAMILY_FOREIGN_EXT);
 				target->layout = VK_IMAGE_LAYOUT_GENERAL;
 			}
@@ -1063,7 +1081,7 @@ namespace
 			fdInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
 			bool ok = sessionReady && exportFd && importFd && exportFd(vk->GetDevice(), &fdInfo, &fd) == VK_SUCCESS;
 			DisplayXRSubmission submission(w, h, geo.x, geo.y, geo.display, slot.input->buffer,
-				DebugProperty("debug.armsx2.dxr.nooverlay") ? nullptr : slot.overlay->buffer, fd);
+				chainOverlay ? slot.overlay->buffer : nullptr, fd, overlayUnchanged);
 			XrWeaveOutputSyncDXR release{XR_TYPE_WEAVE_OUTPUT_SYNC_DXR};
 			release.releaseFenceFd = -1;
 			XrWeaveOutputDXR out{XR_TYPE_WEAVE_OUTPUT_DXR};
@@ -1076,6 +1094,7 @@ namespace
 				}) &&
 				     Succeeded(xr->weave(xr->session, &submission.info, &out), "xrWeaveSubmitDXR");
 			}
+			overlayReuse.Submitted(ok, chainOverlay && slot.capture->overlay_known, slot.capture->overlay_hash);
 			if (diagnostics)
 				diagnostic_weave_ms += std::chrono::duration<double, std::milli>(Clock::now() - weave_start).count();
 			if (ok)
@@ -1176,19 +1195,21 @@ namespace
 			if (diagnostics)
 			{
 				diagnostic_submit_ms += std::chrono::duration<double, std::milli>(Clock::now() - submit_start).count();
+				diagnostic_overlay_copies += copyOverlay;
+				diagnostic_overlay_reuses += overlayUnchanged;
 				if (++diagnostic_frames == 60)
 				{
-					Console.WriteLn("DisplayXR: atlas=%dx%d half-SBS origin=%d,%d display=%d overlay=%u "
-						"submit_cpu_ms/frame=%.3f weave_cpu_ms/frame=%.3f",
-						w, h, geo.x, geo.y, geo.display, submission.overlays.overlayTexture != nullptr,
+					Console.WriteLn("DisplayXR: atlas=%dx%d half-SBS origin=%d,%d display=%d overlay_copies=%u "
+						"overlay_reuses=%u submit_cpu_ms/frame=%.3f weave_cpu_ms/frame=%.3f",
+						w, h, geo.x, geo.y, geo.display, diagnostic_overlay_copies, diagnostic_overlay_reuses,
 						diagnostic_submit_ms / diagnostic_frames, diagnostic_weave_ms / diagnostic_frames);
-					diagnostic_frames = 0;
+					diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = 0;
 					diagnostic_submit_ms = diagnostic_weave_ms = 0;
 				}
 			}
 			else
 			{
-				diagnostic_frames = 0;
+				diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = 0;
 				diagnostic_submit_ms = diagnostic_weave_ms = 0;
 			}
 			woven = ok;
@@ -1260,7 +1281,20 @@ GSTextureVK* DisplayXR_Begin(GSDeviceVK* vk, unsigned frame, int width, int heig
 	}
 	capture->geometry = geo;
 	capture->generation = generation.load();
+	capture->overlay = true; // Until the UI pass reports otherwise: copy and chain it.
+	capture->overlay_known = false;
 	return capture->atlas.get();
+}
+
+void DisplayXR_SetOverlay(GSDeviceVK* vk, unsigned frame, bool drawn, uint64_t hash)
+{
+	const auto found = renderers.find(vk);
+	if (found == renderers.end() || frame >= std::size(found->second->atlases) || !found->second->atlases[frame])
+		return;
+	auto& capture = *found->second->atlases[frame];
+	capture.overlay = drawn;
+	capture.overlay_known = true;
+	capture.overlay_hash = hash;
 }
 
 void DisplayXR_DrawTestPattern(GSDeviceVK* vk, GSTextureVK* atlas)

@@ -32,6 +32,30 @@ namespace DisplayXRPolicy
 		std::optional<WindowGeometry> geometry;
 	};
 
+	// The 2D overlay costs a full-window copy, and the runtime filters it for the
+	// lens on every submit unless told it has not changed. Tracks whether the
+	// shared overlay buffer still holds exactly this frame's UI.
+	class OverlayReuse
+	{
+	public:
+		// True when the buffer holds the pixels of the last accepted submit that
+		// chained it, and this frame's UI is the same: skip the copy and say so.
+		bool Unchanged(uint64_t hash) const { return valid && hash == last; }
+		// After each submit. Only an accepted submit that chained the overlay
+		// leaves a known buffer behind; anything else forces the next copy.
+		void Submitted(bool accepted, bool chained, uint64_t hash)
+		{
+			valid = accepted && chained;
+			last = hash;
+		}
+		// The buffer was replaced, or the session ended.
+		void Reset() { valid = false; }
+
+	private:
+		bool valid = false;
+		uint64_t last = 0;
+	};
+
 	inline constexpr int Mode = 5;
 	inline bool RenderStereo(bool runtime, bool graphics) { return runtime && graphics; }
 	inline bool Weave(bool render_stereo, bool foreground, bool gameplay, bool camera, bool geometry)
