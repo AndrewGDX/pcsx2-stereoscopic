@@ -1736,7 +1736,7 @@ void FullscreenUI::DrawPauseMenu(MainWindowType type)
 			ImVec2(10.0f, 10.0f), ImGuiWindowFlags_NoBackground))
 	{
 		static constexpr u32 submenu_item_count[] = {
-			11, // None
+			13, // None
 			4, // Exit
 			3, // Achievements
 			5, // Arcade
@@ -1802,6 +1802,17 @@ void FullscreenUI::DrawPauseMenu(MainWindowType type)
 
 				if (ActiveButton(FSUI_ICONSTR(ICON_FA_PLAY, "Resume Game"), false) || WantsToCloseMenu())
 					ClosePauseMenu();
+
+				if (ActiveButton(FSUI_ICONSTR(ICON_FA_SLIDERS, "Stereo Overlay"), false))
+				{
+					ClosePauseMenu();
+					Host::RunOnCPUThread([] { StereoscopyOverlay::ToggleFromPauseMenu(); });
+				}
+				if (ActiveButton(FSUI_ICONSTR(ICON_FA_FORWARD, "Cycle Convergence"), false))
+				{
+					ClosePauseMenu();
+					Host::RunOnCPUThread([] { VMManager::CycleStereoConvergence(); });
+				}
 
 				if (ActiveButton(FSUI_ICONSTR(ICON_FA_FORWARD_FAST, "Toggle Frame Limit"), false))
 				{

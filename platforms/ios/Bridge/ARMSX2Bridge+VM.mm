@@ -5,6 +5,7 @@
 
 #include "Config.h"
 #include "VMManager.h"
+#include "ImGui/StereoscopyOverlay.h"
 #include "pcsx2/MTGS.h"
 #include "pcsx2/Host.h"
 #include "pcsx2/INISettingsInterface.h"
@@ -47,6 +48,7 @@
             return;
 
         const VMState state = VMManager::GetState();
+        if (paused) StereoscopyOverlay::Close();
         if (paused && state == VMState::Running) {
             VMManager::SetPaused(true);
             Console.WriteLn("@@IOS_VM_PAUSE@@ paused=1 reason=swiftui-menu");

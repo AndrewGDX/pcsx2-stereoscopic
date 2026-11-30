@@ -64,9 +64,9 @@ namespace
 		{"StereoUiSecondLayerSelector3", "UI Second Layer 3: No Blend Mix", "UI Second Layer Detection", Control::Toggle, 0, 1, 1, nullptr},
 		{"StereoUiSecondLayerSelector4", "UI Second Layer 4: No Color Blend Mix", "UI Second Layer Detection", Control::Toggle, 0, 1, 1, nullptr},
 		{"StereoUiSecondLayerSelector5", "UI Second Layer 5: Advanced Selector", "UI Second Layer Detection", Control::Toggle, 0, 1, 1, nullptr},
-		{"StereoPackedEnable", "Enable improved packed renderer", "Improved Packed Renderer", Control::Toggle, 0, 1, 1, nullptr},
-		{"StereoPackedIntegerReads", "Accurate integer framebuffer reads", "Improved Packed Renderer", Control::Toggle, 0, 1, 1, nullptr},
-		{"StereoPackedMonoFullscreen", "Keep overlays at screen depth", "Improved Packed Renderer", Control::Toggle, 0, 1, 1, nullptr},
+		{"StereoPackedEnable", "Enable improved packed renderer (recommended)", "Improved Packed Renderer", Control::Toggle, 0, 1, 1, nullptr},
+		{"StereoPackedIntegerReads", "Remap integer / depth / region reads (recommended)", "Improved Packed Renderer", Control::Toggle, 0, 1, 1, nullptr},
+		{"StereoPackedMonoFullscreen", "Keep overlays at screen depth (recommended)", "Improved Packed Renderer", Control::Toggle, 0, 1, 1, nullptr},
 		{"StereoPackedEffectDepthFix", "Fix framebuffer effect depth", "Improved Packed Renderer", Control::Toggle, 0, 1, 1, nullptr},
 		{"StereoDisableCorrectSbsFramebufferSize", "Disable full framebuffer for each eye (Alternative Rendering)", "Presentation Fixes", Control::Toggle, 0, 1, 1, nullptr},
 		{"StereoSbsRemapMono", "Picture-in-Picture Fix: Mono SBS Remap", "Presentation Fixes", Control::Toggle, 0, 1, 1, nullptr},
@@ -297,6 +297,38 @@ void StereoscopyOverlay::SettingsTransaction::Visit(const std::function<void(con
 std::span<const StereoscopyOverlay::Setting> StereoscopyOverlay::GetSettings() { return s_settings; }
 bool StereoscopyOverlay::IsOpen() { return s_open.load(std::memory_order_acquire); }
 
+
+const char* StereoscopyOverlay::GetDescription(std::string_view key)
+{
+	if (key == "StereoPackedEnable")
+		return "Keep both eyes in one texture, automatically preserving each eye through sampling, uploads, copies, resizing, and readback. Uncheck to use the original stereo path.";
+	if (key == "StereoPackedIntegerReads")
+		return "Resolve raw texture, depth, and region reads into the matching eye. Breaks shadows in King Kong. Requires the improved packed renderer.";
+	if (key == "StereoPackedMonoFullscreen")
+		return "Suppress geometry disparity for full-coverage screen sprites, including layers that retain depth testing. Sometimes breaks the depth of flat sprites. Requires the improved packed renderer.";
+	if (key == "StereoPackedEffectDepthFix")
+		return "Keep framebuffer-image effects at screen depth while preserving world depth for fixed-UV and varying-Q meshes. Breaks several polygons in Need for Speed: Most Wanted, car lights in Need for Speed: Carbon, and the sword trail in Devil May Cry 3. Fixes smoke glow in GTA, places reflections at the correct depth in Onimusha and God of War, and fixes water in Shadow of the Colossus. Enable per game as needed. Requires the improved packed renderer.";
+	if (key == "StereoCloseDepthFix")
+		return "Depth Fix: God of War, Gun";
+	if (key == "StereoSkyFix")
+		return "Sky Fix: Killzone, Gran Turismo 4";
+	if (key == "StereoRequireRtaCorrection")
+		return "Disable stereo displacement for draws using target alpha correction, such as CoD and Medal of Honor shadows. With the improved packed renderer enabled, render mono draws in both eyes. Works independently of Shadows Fix 1.";
+	if (key == "StereoFixStencilShadows1")
+		return "Disable stereo displacement for stencil shadow passes in Tekken 5, MGS 3, and MK. With the improved packed renderer enabled, render mono draws in both eyes.";
+	if (key == "StereoFixStencilShadows2")
+		return "Keep untextured, destination-alpha-tested offscreen shadow masks at screen depth, as in FlatOut 2. Preserve stereo depth for scene geometry and depth passes. With the improved packed renderer enabled, render masks in both eyes. Enable per game as needed.";
+	if (key == "StereoFixStencilShadows3")
+		return "Alternate stencil shadow fix for God of War.";
+	if (key == "StereoFixStencilShadows4")
+		return "Correct stereo depth for alpha-only shadows that use inverted 24-bit depth, as in Jak II.";
+	if (key == "StereoRejectRegionRect")
+		return "PostFX Overlay Fix 1: Reject Region Rect";
+	if (key == "StereoRejectTfxDecal")
+		return "PostFX Overlay Fix 2: Reject TFX Decal";
+	return "";
+}
+
 bool StereoscopyOverlay::IsEnabled(const Setting& setting, const Pcsx2Config::GSOptions& options)
 {
 	const std::string_view key(setting.key);
@@ -324,6 +356,13 @@ void StereoscopyOverlay::MigrateHotkey(SettingsInterface& settings)
 	if (!settings.ContainsValue("Hotkeys", HOTKEY))
 		settings.SetStringList("Hotkeys", HOTKEY, {"Keyboard/Control & Keyboard/Shift & Keyboard/F1", PAD_CHORD});
 	settings.SetBoolValue("UI", "StereoscopyOverlayHotkeyInitialized", true);
+}
+
+void StereoscopyOverlay::ToggleFromPauseMenu()
+{
+	// The GS-thread menu has closed, but Render may still describe the previous frame.
+	s_fullscreen_ui_active.store(false, std::memory_order_release);
+	Toggle();
 }
 
 void StereoscopyOverlay::Toggle()

@@ -15,6 +15,8 @@ struct QuickMenuNavigationGraph {
     enum ControllerTargetID {
         static let stop = "quick-menu.stop"
         static let resume = "quick-menu.resume"
+        static let stereoOverlay = "quick-menu.stereo-overlay"
+        static let cycleConvergence = "quick-menu.cycle-convergence"
         static let osd = "quick-menu.osd"
         static let virtualPad = "quick-menu.virtual-pad"
         static let fullScreen = "quick-menu.full-screen"
@@ -43,7 +45,10 @@ struct QuickMenuNavigationGraph {
             ControllerTargetID.fullScreen,
             ControllerTargetID.hideMenuButton,
         ]
-        if vmMenuAvailable { rows.append(ControllerTargetID.speed) }
+        if vmMenuAvailable {
+            rows.insert(contentsOf: [ControllerTargetID.stereoOverlay, ControllerTargetID.cycleConvergence], at: 1)
+            rows.append(ControllerTargetID.speed)
+        }
         if gameMenuAvailable { rows.append(ControllerTargetID.perGame) }
         rows.append(ControllerTargetID.controllerSkin)
         if !hidesPadLayoutEditorForController { rows.append(ControllerTargetID.editPadLayout) }
@@ -187,7 +192,10 @@ struct QuickMenuNavigationGraph {
         let backToMenu = ControllerTargetID.backToMenu
 
         var contentOrder = [osd, virtualPad, fullScreen, hideMenu]
-        if vmMenuAvailable { contentOrder.append(speed) }
+        if vmMenuAvailable {
+            contentOrder.insert(contentsOf: [ControllerTargetID.stereoOverlay, ControllerTargetID.cycleConvergence], at: 1)
+            contentOrder.append(speed)
+        }
         if gameMenuAvailable { contentOrder.append(perGame) }
         contentOrder.append(controllerSkin)
         if !hidesPadLayoutEditorForController { contentOrder.append(editPad) }
@@ -228,7 +236,10 @@ struct QuickMenuNavigationGraph {
         }
 
         var leftColumn = [stop, osd, virtualPad, fullScreen, hideMenu]
-        if vmMenuAvailable { leftColumn.append(speed) }
+        if vmMenuAvailable {
+            leftColumn.insert(contentsOf: [ControllerTargetID.stereoOverlay, ControllerTargetID.cycleConvergence], at: 2)
+            leftColumn.append(speed)
+        }
         if gameMenuAvailable { leftColumn.append(perGame) }
         leftColumn.append(controllerSkin)
         if !hidesPadLayoutEditorForController { leftColumn.append(editPad) }
@@ -327,7 +338,10 @@ struct QuickMenuNavigationGraph {
             ControllerTargetID.fullScreen,
             ControllerTargetID.hideMenuButton,
         ]
-        if vmMenuAvailable { contentOrder.append(ControllerTargetID.speed) }
+        if vmMenuAvailable {
+            contentOrder.insert(contentsOf: [ControllerTargetID.stereoOverlay, ControllerTargetID.cycleConvergence], at: 1)
+            contentOrder.append(ControllerTargetID.speed)
+        }
         if gameMenuAvailable { contentOrder.append(ControllerTargetID.perGame) }
         contentOrder.append(ControllerTargetID.controllerSkin)
         if !hidesPadLayoutEditorForController {

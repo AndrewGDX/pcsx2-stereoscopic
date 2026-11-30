@@ -73,4 +73,18 @@ class StereoscopySettingsTest {
         global.stereoscopy.emitted { key, _, value -> ini["EmuCore/GS/$key"] = value }
         assertEquals("DisplayXR", Settings().readFromIni(ini).stereoscopy.stereoMode)
     }
+
+    @Test fun convergenceBoundariesReachNativeIniWithoutChangingSeparation() {
+        val base = Settings(stereoscopy = StereoscopySettings(stereoSeparation = 37.0f))
+        for (value in listOf(0.0f, 20.0f, 80.0f, 1000.0f)) {
+            val changed = base.copy(stereoscopy = base.stereoscopy.copy(stereoConvergence = value))
+            val persisted = Settings.fromJson(changed.toJson())
+            val ini = linkedMapOf<String, String>()
+            persisted.stereoscopy.emitted { key, _, raw -> ini["EmuCore/GS/$key"] = raw }
+            val restored = base.readFromIni(ini)
+            assertEquals(value, restored.stereoscopy.stereoConvergence)
+            assertEquals(37.0f, restored.stereoscopy.stereoSeparation)
+            assertEquals(value, Settings.merge(base, Settings.diff(base, changed)).stereoscopy.stereoConvergence)
+        }
+    }
 }

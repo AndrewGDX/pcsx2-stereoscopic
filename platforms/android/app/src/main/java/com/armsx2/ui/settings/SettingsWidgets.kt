@@ -1,5 +1,8 @@
 package com.armsx2.ui.settings
 
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.alpha
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -115,6 +118,8 @@ internal val LocalSettingsSearchOpenSections = staticCompositionLocalOf<Set<Stri
  *  forty call sites have to remember. Position in the tree is the one spelling of "which layer
  *  am I in" that cannot be got wrong. */
 internal val LocalNavLayer = staticCompositionLocalOf<String?> { null }
+
+internal val LocalSettingEnabled = staticCompositionLocalOf { true }
 
 @Composable
 fun settingsScrollState(): ScrollState = LocalSettingsScrollState.current ?: remember { ScrollState(0) }
@@ -769,20 +774,23 @@ fun ToggleRow(
     focusId: String = label,
     onChange: (Boolean) -> Unit,
 ) {
+    val enabled = LocalSettingEnabled.current
     val tint = rowTint(field)
     // Menu SFX: a distinct on/off blip on every flip. Touch, the switch, and the controller's A
     // all route through this, so one wrapper covers every input path.
     val emit: (Boolean) -> Unit = {
         com.armsx2.MenuSfx.play(if (it) com.armsx2.MenuSfx.Event.TOGGLE_ON else com.armsx2.MenuSfx.Event.TOGGLE_OFF)
-        onChange(it)
+        if (enabled) onChange(it)
     }
     Surface(
         onClick = { emit(!value) },
+        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 5.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .controllerFocusable(
-                controllerId = "toggle:$focusId",
+                controllerId = if (enabled) "toggle:$focusId" else null,
                 // Only A flips it, so Left/Right can move focus past the switch without toggling it.
                 onConfirm = { emit(!value) },
             ),
@@ -815,7 +823,7 @@ fun ToggleRow(
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Switch(checked = value, onCheckedChange = emit)
+            Switch(checked = value, onCheckedChange = emit, enabled = enabled)
         }
     }
 }
@@ -844,6 +852,7 @@ fun IntSliderRow(
     field: String? = null,
     onChange: (Int) -> Unit,
 ) {
+    val enabled = LocalSettingEnabled.current
     val tint = rowTint(field)
     // Include the call-site composite-key hash so two sliders that happen to share a
     // label (e.g. the OSD-scale and border-scale rows both labelled "UI Size") get
@@ -853,14 +862,15 @@ fun IntSliderRow(
     // Menu SFX: a soft tick as the value changes (throttled in MenuSfx so a touch drag ticks
     // instead of buzzing) and the reset blip on Reset. Both cover touch and controller — the
     // DiscreteSlider drag / reset chip and the controller's left/right/confirm route through here.
-    val onChangeSfx: (Int) -> Unit = { com.armsx2.MenuSfx.play(com.armsx2.MenuSfx.Event.SLIDER); onChange(it) }
+    val onChangeSfx: (Int) -> Unit = { com.armsx2.MenuSfx.play(com.armsx2.MenuSfx.Event.SLIDER); if (enabled) onChange(it) }
     val onResetSfx: (() -> Unit)? = onReset?.let { r -> { com.armsx2.MenuSfx.play(com.armsx2.MenuSfx.Event.RESET); r() } }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 5.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .controllerFocusable(
-                controllerId = sliderId,
+                controllerId = if (enabled) sliderId else null,
                 onConfirm = onResetSfx,
                 onLeft = { onChangeSfx((value - 1).coerceAtLeast(min)) },
                 onRight = { onChangeSfx((value + 1).coerceAtMost(max)) },
@@ -1143,19 +1153,21 @@ fun SegmentedRow(
     field: String? = null,
     onChange: (Int) -> Unit,
 ) {
+    val enabled = LocalSettingEnabled.current
     val tint = rowTint(field)
     // Menu SFX: a select blip when the chosen option changes — covers the chip tap and the
     // controller's confirm/left/right, which all route through onChange.
-    val emit: (Int) -> Unit = { com.armsx2.MenuSfx.play(com.armsx2.MenuSfx.Event.SELECT); onChange(it) }
+    val emit: (Int) -> Unit = { com.armsx2.MenuSfx.play(com.armsx2.MenuSfx.Event.SELECT); if (enabled) onChange(it) }
     Box(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 5.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(22.dp))
             .background(tint.container)
             .border(1.dp, tint.border, RoundedCornerShape(22.dp))
             .controllerFocusable(
-                controllerId = "segmented:$label",
+                controllerId = if (enabled) "segmented:$label" else null,
                 onConfirm = {
                     if (options.isNotEmpty())
                         emit((selectedIndex + 1).floorMod(options.size))

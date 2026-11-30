@@ -5,6 +5,15 @@
 #include "QtUtils.h"
 #include "SettingWidgetBinder.h"
 #include "SettingsWindow.h"
+#include "pcsx2/ImGui/StereoscopyOverlay.h"
+#include "common/MemorySettingsInterface.h"
+#include "common/SettingsWrapper.h"
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QDoubleSpinBox>
+#include <QtWidgets/QGroupBox>
+#include <QtWidgets/QGridLayout>
+#include <QtWidgets/QSlider>
+#include <QtCore/QSignalBlocker>
 #include <QtWidgets/QMessageBox>
 
 #include "pcsx2/Host.h"
@@ -60,6 +69,7 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 	SettingsInterface* sif = dialog()->getSettingsInterface();
 
 	setupHeader(m_header);
+	setupStereoscopyTab();
 	m_display_tab = setupTab(m_display, tr("Display"));
 	m_hardware_rendering_tab = setupTab(m_hw, tr("Rendering"));
 	m_software_rendering_tab = setupTab(m_sw, tr("Rendering"));
@@ -1211,3 +1221,149 @@ void GraphicsSettingsWidget::onClearShaderCacheClicked()
 }
 
 #include "moc_GraphicsSettingsWidget.cpp"
+
+
+void GraphicsSettingsWidget::setupStereoscopyTab()
+{
+	setupTab(m_stereo, tr("Stereoscopy"));
+	SettingsInterface* sif = dialog()->getSettingsInterface();
+	MemorySettingsInterface defaults;
+	SettingsSaveWrapper save(defaults);
+	Pcsx2Config::GSOptions options;
+	options.LoadSave(save);
+	struct Binding { const char* key; const char* widget; };
+	static constexpr Binding bindings[] = {
+		{"StereoMode", "stereoscopicMode"},
+		{"StereoDominantEye", "stereoDominantEye"},
+		{"StereoSwapEyes", "stereoSwapEyes"},
+		{"StereoSeparation", "stereoSeparation"},
+		{"StereoConvergence", "stereoConvergence"},
+		{"StereoUiDetectMode", "stereoUiDetectMode"},
+		{"StereoUiDepth", "stereoUiDepth"},
+		{"StereoUiSecondLayerDepth", "stereoUiSecondLayerDepth"},
+		{"StereoUiDetectThreshold", "stereoUiDetectThreshold"},
+		{"StereoRejectZTestAlways", "stereoRejectZTestAlways"},
+		{"StereoStencilRequireZTestGequal", "stereoStencilRequireZTestGequal"},
+		{"StereoRequireZVaries", "stereoRequireZVaries"},
+		{"StereoRejectFixedQ", "stereoRejectFixedQ"},
+		{"StereoUiDetectSkyDepth", "stereoUiDetectSkyDepth"},
+		{"StereoUiDetectFst", "stereoUiDetectFst"},
+		{"StereoUiDetectFullscreenDrawArea", "stereoUiDetectFullscreenDrawArea"},
+		{"StereoUiDetectFullscreenSprite", "stereoUiDetectFullscreenSprite"},
+		{"StereoUiSecondLayerSelector1", "stereoUiSecondLayerSelector1"},
+		{"StereoUiSecondLayerSelector2", "stereoUiSecondLayerSelector2"},
+		{"StereoUiSecondLayerSelector3", "stereoUiSecondLayerSelector3"},
+		{"StereoUiSecondLayerSelector4", "stereoUiSecondLayerSelector4"},
+		{"StereoUiSecondLayerSelector5", "stereoUiSecondLayerSelector5"},
+		{"StereoDisableCorrectSbsFramebufferSize", "stereoDisableCorrectSbsFramebufferSize"},
+		{"StereoSbsRemapMono", "stereoSbsRemapMono"},
+		{"StereoProjectionDepth", "stereoProjectionDepth"},
+		{"StereoFeedbackLoopFix", "stereoFeedbackLoopFix"},
+		{"StereoSbsRemapFix", "stereoSbsRemapFix"},
+		{"StereoCloseDepthFix", "stereoCloseDepthFix"},
+		{"StereoSkyFix", "stereoSkyFix"},
+		{"StereoRequireRtaCorrection", "stereoRequireRtaCorrection"},
+		{"StereoFixStencilShadows1", "stereoFixStencilShadows1"},
+		{"StereoFixStencilShadows2", "stereoFixStencilShadows2"},
+		{"StereoFixStencilShadows3", "stereoFixStencilShadows3"},
+		{"StereoFixStencilShadows4", "stereoFixStencilShadows4"},
+		{"StereoRejectRegionRect", "stereoRejectRegionRect"},
+		{"StereoRejectTfxDecal", "stereoRejectTfxDecal"},
+	};
+	int packed_row = 0;
+	for (const auto& setting : StereoscopyOverlay::GetSettings())
+	{
+		QWidget* widget = nullptr;
+		if (std::string_view(setting.key).starts_with("StereoPacked"))
+		{
+			auto* check = new QCheckBox(tr(setting.label), m_stereo.stereoPackedGroup);
+			m_stereo.stereoPackedLayout->addWidget(check, packed_row++, 0);
+			widget = check;
+		}
+		else
+		{
+			for (const auto& binding : bindings)
+				if (std::string_view(binding.key) == setting.key)
+					widget = findChild<QWidget*>(QString::fromUtf8(binding.widget));
+		}
+		pxAssert(widget);
+		widget->setProperty("stereoKey", QString::fromUtf8(setting.key));
+		const char* section = "EmuCore/GS";
+		if (auto* check = qobject_cast<QCheckBox*>(widget))
+		{
+			SettingWidgetBinder::BindWidgetToBoolSetting(sif, check, section, setting.key, defaults.GetBoolValue(section, setting.key));
+			connect(check, &QCheckBox::checkStateChanged, this, &GraphicsSettingsWidget::updateStereoscopyOptions);
+			if (std::string_view(setting.key) == "StereoPackedEnable")
+				connect(check, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState state) {
+					if (state == Qt::Checked)
+					{
+						const int offset = dialog()->isPerGameSettings() ? 1 : 0;
+						m_stereo.stereoFeedbackLoopFix->setCurrentIndex(offset);
+						m_stereo.stereoSbsRemapFix->setCurrentIndex(3 + offset);
+					}
+				});
+		}
+		else if (auto* combo = qobject_cast<QComboBox*>(widget))
+		{
+			if (std::string_view(setting.key) == "StereoMode")
+			{
+				// DisplayXR is Android-only; retain saved enum values in the core.
+				static const char* modes[] = {"Off", "Half SBS (Side-by-Side)", "Full SBS (Side-by-Side)", "Half TAB (Top-and-Bottom)", "Full TAB (Top-and-Bottom)", nullptr};
+				SettingWidgetBinder::BindWidgetToEnumSetting(sif, combo, section, setting.key, modes, GSStereoMode::HalfSideBySide);
+			}
+			else if (std::string_view(setting.key) == "StereoDominantEye")
+				SettingWidgetBinder::BindWidgetToEnumSetting(sif, combo, section, setting.key, Pcsx2Config::GSOptions::StereoDominantEyeNames, GSStereoDominantEye::None);
+			else
+				SettingWidgetBinder::BindWidgetToIntSetting(sif, combo, section, setting.key, defaults.GetIntValue(section, setting.key));
+			connect(combo, &QComboBox::currentIndexChanged, this, &GraphicsSettingsWidget::updateStereoscopyOptions);
+		}
+		else if (auto* spin = qobject_cast<QDoubleSpinBox*>(widget))
+			SettingWidgetBinder::BindWidgetToFloatSetting(sif, spin, section, setting.key, defaults.GetFloatValue(section, setting.key));
+		else if (auto* slider = qobject_cast<QSlider*>(widget))
+		{
+			if (std::string_view(setting.key) == "StereoUiDetectThreshold")
+				SettingWidgetBinder::BindWidgetToIntSetting(sif, slider, section, setting.key, defaults.GetIntValue(section, setting.key));
+			else
+				SettingWidgetBinder::BindWidgetToNormalizedSetting(sif, slider, section, setting.key, 1.0f, defaults.GetFloatValue(section, setting.key));
+			auto refresh = [this, slider]() {
+				QLabel* label = slider == m_stereo.stereoUiDepth ? m_stereo.stereoUiDepthValue :
+					slider == m_stereo.stereoUiSecondLayerDepth ? m_stereo.stereoUiSecondLayerDepthValue : m_stereo.stereoUiDetectThresholdValue;
+				label->setText(QString::number(slider->value()));
+			};
+			connect(slider, &QSlider::valueChanged, this, refresh);
+			connect(slider, &QSlider::customContextMenuRequested, this, refresh);
+			refresh();
+		}
+		dialog()->registerWidgetHelp(widget, tr(setting.label), QString::fromStdString(defaults.GetStringValue(section, setting.key)), tr(StereoscopyOverlay::GetDescription(setting.key)));
+	}
+	SettingWidgetBinder::BindWidgetToStringSetting(sif, m_stereo.stereoConvergenceCycleValues, "EmuCore/GS", "StereoConvergenceCycleValues", "10, 20, 30, 60, 120");
+	for (const auto& pair : {std::pair{m_stereo.stereoSeparationSlider, m_stereo.stereoSeparation}, std::pair{m_stereo.stereoConvergenceSlider, m_stereo.stereoConvergence}})
+	{
+		auto [slider, spin] = pair;
+		auto refresh = [slider, spin]() { const QSignalBlocker blocker(slider); slider->setValue(qRound(spin->value() * 10.0)); };
+		connect(slider, &QSlider::valueChanged, spin, [spin](int value) { spin->setValue(value / 10.0); });
+		connect(spin, &QDoubleSpinBox::valueChanged, slider, refresh);
+		connect(spin, &QDoubleSpinBox::customContextMenuRequested, slider, refresh);
+		refresh();
+	}
+	updateStereoscopyOptions();
+}
+
+void GraphicsSettingsWidget::updateStereoscopyOptions()
+{
+	Pcsx2Config::GSOptions options;
+	options.StereoMode = dialog()->getEffectiveStringValue("EmuCore/GS", "StereoMode", "Half SBS (Side-by-Side)") == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
+	options.StereoPackedEnable = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoPackedEnable", true);
+	options.StereoUiDetectMode = dialog()->getEffectiveIntValue("EmuCore/GS", "StereoUiDetectMode", 2);
+	for (QWidget* widget : findChildren<QWidget*>())
+	{
+		const QByteArray key = widget->property("stereoKey").toByteArray();
+		for (const auto& setting : StereoscopyOverlay::GetSettings())
+			if (key == setting.key)
+				widget->setEnabled(StereoscopyOverlay::IsEnabled(setting, options));
+	}
+	const bool enabled = options.StereoMode != GSStereoMode::Off;
+	m_stereo.stereoSeparationSlider->setEnabled(enabled);
+	m_stereo.stereoConvergenceSlider->setEnabled(enabled);
+	m_stereo.stereoConvergenceCycleValues->setEnabled(enabled);
+}

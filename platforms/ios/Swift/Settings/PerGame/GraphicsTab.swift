@@ -5,6 +5,7 @@ import SwiftUI
 
 struct GraphicsTab: View {
     // Master toggle + gating.
+    @Binding var stereoscopy: [String: String]
     @Binding var enabled: Bool
     @Binding var enableGameDBHardwareFixes: Bool
     let trilinearUseGlobalSentinel: Int
@@ -129,6 +130,7 @@ struct GraphicsTab: View {
 
     @ViewBuilder
     private var graphicsContent: some View {
+        StereoscopySettingsSections(values: $stereoscopy, perGame: true).disabled(!enabled)
         Section(settings.localized("Graphics")) {
             sharedPicker("Renderer", id: "renderer", selection: $perGameRenderer,
                          SettingsOptions.withUseGlobal(SettingsOptions.renderer))

@@ -36,6 +36,7 @@
 #include "pcsx2/DEV9/pcap_io.h"
 #include "pcsx2/DEV9/net.h"
 #include "pcsx2/Input/InputManager.h"
+#include "pcsx2/ImGui/StereoscopyOverlay.h"
 
 #import <UIKit/UIKit.h>
 
@@ -280,6 +281,7 @@ namespace Host
     void PumpMessagesOnCPUThread()
     {
         ARMSX2DrainCPUThreadTasks();
+        StereoscopyOverlay::Update();
 
 // Check for VM shutdown request (safe: runs on CPU thread)
         if (s_requestVMStop.load()) {
@@ -315,9 +317,9 @@ namespace Host
         // touch is not currently pressing the same button.
         for (const auto& m : mapping) {
             if (keys[m.sc])
-                pad->Set(m.idx, 1.0f);
+                ARMSX2SubmitStereoPadInput(0, m.idx, 1.0f, 0x10000);
             else if (!g_touchPadState[m.idx])
-                pad->Set(m.idx, 0.0f);
+                ARMSX2SubmitStereoPadInput(0, m.idx, 0.0f, 0x10000);
             // If touch is holding the button (g_touchPadState), don't reset it
         }
 #endif // TARGET_OS_SIMULATOR — keyboard mapping

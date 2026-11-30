@@ -105,6 +105,8 @@ struct GameplayOverlayHost: View {
                     activePadLayoutName: activePadLayoutDisplayName,
                     activeControllerSkinName:
                         effectivePadSkinDescriptor.displayName,
+                    onStereoOverlay: { ARMSX2Bridge.toggleStereoscopyOverlay() },
+                    onCycleConvergence: { ARMSX2Bridge.cycleStereoConvergence() },
                     onCycleOSD: { cycleOsdPreset() },
                     onOpen: { destination in
                         overlay.openPauseMenuChild(destination, gameMenuAvailable: gameMenuAvailable)

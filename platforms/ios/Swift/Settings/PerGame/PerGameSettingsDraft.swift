@@ -43,6 +43,7 @@ final class PerGameSettingsDraft {
     let savesToRunningGame: Bool
     let settings = SettingsStore.shared
 
+    var stereoscopy: [String: String] = [:]
     var enabled: Bool
     var upscaleMultiplier: Float
     var aspectRatio: String
@@ -313,6 +314,7 @@ final class PerGameSettingsDraft {
         perGameTargetFPS = _fpLimiter.fps
         raEnabledOverride = Self.loadedPerGameBool("Achievements", "Enabled", useCurrent: useCurrent, iso: perGameISO, snapshot: iniSnapshot)
         raHardcoreOverride = Self.loadedPerGameBool("Achievements", "ChallengeMode", useCurrent: useCurrent, iso: perGameISO, snapshot: iniSnapshot)
+        self.stereoscopy = ARMSX2Bridge.stereoscopyValues(forISO: savesToRunningGame ? nil : game.bootName, perGame: true)
         let initialFingerprint = perGameFingerprint()
         savedFingerprint = initialFingerprint
     }
@@ -336,6 +338,10 @@ final class PerGameSettingsDraft {
     /// visual/emulation value which should interrupt gameplay for a preview.
     func perGameLivePreviewFingerprint() -> Int {
         var hasher = Hasher()
+        for key in stereoscopy.keys.sorted() {
+            hasher.combine(key)
+            hasher.combine(stereoscopy[key])
+        }
         hasher.combine(upscaleMultiplier)
         hasher.combine(aspectRatio)
         hasher.combine(textureFiltering)

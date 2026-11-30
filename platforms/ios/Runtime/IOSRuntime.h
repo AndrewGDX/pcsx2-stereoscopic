@@ -154,3 +154,7 @@ void ARMSX2ApplyJITScriptProtocol(const char* reason);
 void ARMSX2ApplyIOSMultitapConfig(const char* reason);
 void ARMSX2DisableRetroAchievementsHardcoreForIOS(SettingsInterface* si, const char* reason);
 bool ARMSX2ShouldEnableMTVUByDefault(unsigned int* physical_cores);
+
+// Direct input shares the native stereo overlay capture policy.
+void ARMSX2SubmitStereoPadInput(unsigned int port, unsigned int key, float value, unsigned long long source);
+void ARMSX2ResetStereoInput();

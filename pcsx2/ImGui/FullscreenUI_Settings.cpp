@@ -15,6 +15,9 @@
 #include "ImGui/ImGuiFullscreen.h"
 #include "ImGui/ImGuiFullscreen_Keyboard.h"
 #include "ImGui/ImGuiManager.h"
+#include "ImGui/StereoscopyOverlay.h"
+#include "common/MemorySettingsInterface.h"
+#include "common/SettingsWrapper.h"
 #include "Input/InputManager.h"
 #include "MTGS.h"
 #include "Patch.h"
@@ -2901,6 +2904,78 @@ void FullscreenUI::DrawClampingModeSetting(SettingsInterface* bsi, const char* t
 	}
 }
 
+void FullscreenUI::DrawStereoscopySettings(SettingsInterface* bsi)
+{
+	MemorySettingsInterface defaults;
+	SettingsSaveWrapper save(defaults);
+	Pcsx2Config::GSOptions options;
+	options.LoadSave(save);
+	const char* section = "EmuCore/GS";
+	options.StereoMode = bsi->GetStringValue(section, "StereoMode", Host::Internal::GetBaseSettingsLayer()->GetStringValue(section, "StereoMode", "Half SBS (Side-by-Side)").c_str()) == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
+	options.StereoPackedEnable = GetEffectiveBoolSetting(bsi, section, "StereoPackedEnable", true);
+	options.StereoUiDetectMode = GetEffectiveIntSetting(bsi, section, "StereoUiDetectMode", 2);
+	std::string_view group;
+	for (const auto& setting : StereoscopyOverlay::GetSettings())
+	{
+		if (group != setting.group)
+		{
+			group = setting.group;
+			MenuHeading(Host::TranslateToCString("FullscreenUI", setting.group));
+		}
+		const char* title = Host::TranslateToCString("FullscreenUI", setting.label);
+		const char* summary = Host::TranslateToCString("FullscreenUI", StereoscopyOverlay::GetDescription(setting.key));
+		const bool enabled = StereoscopyOverlay::IsEnabled(setting, options);
+		using Control = StereoscopyOverlay::Control;
+		switch (setting.control)
+		{
+			case Control::Toggle:
+				if (DrawToggleSetting(bsi, title, summary, section, setting.key, defaults.GetBoolValue(section, setting.key), enabled) &&
+					std::string_view(setting.key) == "StereoPackedEnable" && bsi->GetBoolValue(section, setting.key, false))
+				{
+					bsi->SetIntValue(section, "StereoFeedbackLoopFix", 0);
+					bsi->SetIntValue(section, "StereoSbsRemapFix", 3);
+					SetSettingsChanged(bsi);
+				}
+				break;
+			case Control::Enum:
+			{
+				const size_t count = std::string_view(setting.key) == "StereoMode" ? 5 : 3;
+				DrawStringListSetting(bsi, title, summary, section, setting.key, defaults.GetStringValue(section, setting.key).c_str(),
+					setting.choices, setting.choices, count, true, enabled);
+				break;
+			}
+			case Control::Choice:
+				DrawIntListSetting(bsi, title, summary, section, setting.key, defaults.GetIntValue(section, setting.key),
+					setting.choices, static_cast<size_t>(setting.maximum + 1), true, 0, enabled);
+				break;
+			case Control::Number:
+				if (std::string_view(setting.key) == "StereoUiDetectThreshold")
+					DrawIntRangeSetting(bsi, title, summary, section, setting.key, defaults.GetIntValue(section, setting.key),
+						static_cast<int>(setting.minimum), static_cast<int>(setting.maximum), "%d", enabled);
+				else
+					DrawFloatRangeSetting(bsi, title, summary, section, setting.key, defaults.GetFloatValue(section, setting.key),
+						setting.minimum, setting.maximum, "%.1f", 1.0f, enabled);
+				break;
+		}
+		if (std::string_view(setting.key) == "StereoConvergence")
+		{
+			const bool game_settings = IsEditingGameSettings(bsi);
+			const std::string value = bsi->GetStringValue(section, "StereoConvergenceCycleValues", Host::Internal::GetBaseSettingsLayer()->GetStringValue(section, "StereoConvergenceCycleValues", options.StereoConvergenceCycleValues.c_str()).c_str());
+			if (MenuButtonWithValue(FSUI_CSTR("Convergence sequence"), FSUI_CSTR("Comma-separated convergence values. Leave empty to reset."), value.c_str(), enabled))
+				OpenInputStringDialog(FSUI_CSTR("Convergence sequence"), FSUI_STR("Comma-separated values"), value, FSUI_CSTR("Save"),
+					[game_settings](std::string input) {
+						auto lock = Host::GetSettingsLock();
+						SettingsInterface* target = GetEditingSettingsInterface(game_settings);
+						if (input.empty())
+							target->DeleteValue("EmuCore/GS", "StereoConvergenceCycleValues");
+						else
+							target->SetStringValue("EmuCore/GS", "StereoConvergenceCycleValues", input.c_str());
+						SetSettingsChanged(target);
+					});
+		}
+	}
+}
+
 void FullscreenUI::DrawGraphicsSettingsPage(SettingsInterface* bsi, bool show_advanced_settings)
 {
 	static constexpr const char* s_renderer_names[] = {
@@ -3624,6 +3699,7 @@ void FullscreenUI::DrawGraphicsSettingsPage(SettingsInterface* bsi, bool show_ad
 	}
 
 	EndMenuButtons();
+	DrawStereoscopySettings(bsi);
 }
 
 void FullscreenUI::DrawOSDSettingsPage()

@@ -176,16 +176,20 @@ TEST_F(GSStereoDraw, CachedDerivationStillAppliesCurrentDepthAndEyePolicy)
 		EXPECT_GT(m_device->m_cb_vs.stereo_params.x, 0);
 	}
 	EXPECT_GT(GSDrawRows::stats.hits, 0u);
-	const auto old = GSConfig;
-	GSConfig.StereoSeparation = 37;
-	GSConfig.StereoConvergence = 80;
-	GSConfig.StereoDominantEye = GSStereoDominantEye::Right;
-	m_gs->UpdateSettings(old);
-	DrawScene(33);
-	EXPECT_FLOAT_EQ(m_device->m_cb_vs.stereo_params.x, 0.037f);
-	EXPECT_FLOAT_EQ(m_device->m_cb_vs.stereo_params.y, 80 * 80 * 50);
-	EXPECT_FLOAT_EQ(m_device->m_cb_vs.stereo_params.w, 3);
-	EXPECT_EQ(m_device->m_instances, 2u);
+	for (const float convergence : {80.0f, 1000.0f, 0.0f, 20.0f})
+	{
+		SCOPED_TRACE(convergence);
+		const auto old = GSConfig;
+		GSConfig.StereoSeparation = 37;
+		GSConfig.StereoConvergence = convergence;
+		GSConfig.StereoDominantEye = GSStereoDominantEye::Right;
+		m_gs->UpdateSettings(old);
+		DrawScene(33);
+		EXPECT_FLOAT_EQ(m_device->m_cb_vs.stereo_params.x, 0.037f);
+		EXPECT_FLOAT_EQ(m_device->m_cb_vs.stereo_params.y, convergence * convergence * 50);
+		EXPECT_FLOAT_EQ(m_device->m_cb_vs.stereo_params.w, 3);
+		EXPECT_EQ(m_device->m_instances, 2u);
+	}
 }
 
 TEST_F(GSStereoDraw, DerivedAndCachedStereoCommandsAreEquivalent)

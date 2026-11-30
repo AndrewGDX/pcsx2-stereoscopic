@@ -54,6 +54,7 @@ void ARMSX2RefreshIOSGamepads()
                     ARMSX2ResetNativeGamepadRumbleOnMain();
                 });
             }
+            ARMSX2ResetStereoInput();
             SDL_CloseGamepad(gamepad);
             s_gamepads[slot] = nullptr;
         }
@@ -256,9 +257,9 @@ void ARMSX2ApplyIOSGamepadInput(unsigned int gamepad_index, SDL_Gamepad* gamepad
             pressed = (gameplay_macro_input_mask & macro_bit) != 0;
 
         if (pressed)
-            pad->Set(ps2Button, 1.0f);
+            ARMSX2SubmitStereoPadInput(ARMSX2PadSlotForGamepadIndex(gamepad_index), ps2Button, 1.0f, 0x20000ull + (gamepad_index << 16));
         else if (!ARMSX2ShouldPreserveTouchState(ps2Button, preserve_touch))
-            pad->Set(ps2Button, 0.0f);
+            ARMSX2SubmitStereoPadInput(ARMSX2PadSlotForGamepadIndex(gamepad_index), ps2Button, 0.0f, 0x20000ull + (gamepad_index << 16));
     }
 
     struct DpadBinding
@@ -308,9 +309,9 @@ void ARMSX2ApplyIOSGamepadInput(unsigned int gamepad_index, SDL_Gamepad* gamepad
         }
 
         if (pressed)
-            pad->Set(binding.ps2_button, 1.0f);
+            ARMSX2SubmitStereoPadInput(ARMSX2PadSlotForGamepadIndex(gamepad_index), binding.ps2_button, 1.0f, 0x20000ull + (gamepad_index << 16));
         else if (!ARMSX2ShouldPreserveTouchState(binding.ps2_button, preserve_touch))
-            pad->Set(binding.ps2_button, 0.0f);
+            ARMSX2SubmitStereoPadInput(ARMSX2PadSlotForGamepadIndex(gamepad_index), binding.ps2_button, 0.0f, 0x20000ull + (gamepad_index << 16));
     }
 
     float l2 = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0f;
@@ -328,9 +329,9 @@ void ARMSX2ApplyIOSGamepadInput(unsigned int gamepad_index, SDL_Gamepad* gamepad
         r2 = 0.0f;
     }
     if (l2 > 0.1f || !ARMSX2ShouldPreserveTouchState(PadDualshock2::Inputs::PAD_L2, preserve_touch))
-        pad->Set(PadDualshock2::Inputs::PAD_L2, l2 > 0.1f ? l2 : 0.0f);
+        ARMSX2SubmitStereoPadInput(ARMSX2PadSlotForGamepadIndex(gamepad_index), PadDualshock2::Inputs::PAD_L2, l2 > 0.1f ? l2 : 0.0f, 0x20000ull + (gamepad_index << 16));
     if (r2 > 0.1f || !ARMSX2ShouldPreserveTouchState(PadDualshock2::Inputs::PAD_R2, preserve_touch))
-        pad->Set(PadDualshock2::Inputs::PAD_R2, r2 > 0.1f ? r2 : 0.0f);
+        ARMSX2SubmitStereoPadInput(ARMSX2PadSlotForGamepadIndex(gamepad_index), PadDualshock2::Inputs::PAD_R2, r2 > 0.1f ? r2 : 0.0f, 0x20000ull + (gamepad_index << 16));
 
     auto axis = [&](SDL_GamepadAxis a) -> float {
         const float v = SDL_GetGamepadAxis(gamepad, a) / 32767.0f;
@@ -359,7 +360,7 @@ void ARMSX2ApplyIOSGamepadInput(unsigned int gamepad_index, SDL_Gamepad* gamepad
 
     auto set_axis = [&](u32 input, float value) {
         if (value > 0.0f || !ARMSX2ShouldPreserveTouchState(input, preserve_touch))
-            pad->Set(input, value);
+            ARMSX2SubmitStereoPadInput(ARMSX2PadSlotForGamepadIndex(gamepad_index), input, value, 0x20000ull + (gamepad_index << 16));
     };
     set_axis(PadDualshock2::Inputs::PAD_L_RIGHT, lx > 0 ? lx : 0.0f);
     set_axis(PadDualshock2::Inputs::PAD_L_LEFT,  lx < 0 ? -lx : 0.0f);

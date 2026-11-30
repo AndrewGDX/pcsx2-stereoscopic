@@ -1,0 +1,778 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ui version="4.0">
+ <class>GraphicsStereoscopySettingsTab</class>
+ <widget class="QWidget" name="GraphicsStereoscopySettingsTab">
+  <layout class="QVBoxLayout" name="stereoscopyLayout">
+   <item>
+    <widget class="QGroupBox" name="stereoOutputGroup">
+     <property name="title">
+      <string>Stereo Output</string>
+     </property>
+     <layout class="QFormLayout" name="stereoOutputGroupLayout">
+      <property name="fieldGrowthPolicy">
+       <enum>QFormLayout::AllNonFixedFieldsGrow</enum>
+      </property>
+      <property name="formAlignment">
+       <set>Qt::AlignLeft|Qt::AlignTop</set>
+      </property>
+      <property name="labelAlignment">
+       <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+      </property>
+      <item row="0" column="0">
+       <widget class="QLabel" name="stereoscopicModeLabel">
+        <property name="text">
+         <string>Stereoscopic 3D Mode:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoscopicMode</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QComboBox" name="stereoscopicMode">
+        <item>
+         <property name="text">
+          <string>Off</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Half SBS (Side-by-Side)</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Full SBS (Side-by-Side)</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Half TAB (Top-and-Bottom)</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Full TAB (Top-and-Bottom)</string>
+         </property>
+        </item>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QLabel" name="stereoDominantEyeLabel">
+        <property name="text">
+         <string>Dominant Eye:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoDominantEye</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="1">
+       <layout class="QHBoxLayout" name="stereoDominantEyeRow">
+        <item>
+         <widget class="QComboBox" name="stereoDominantEye">
+          <item>
+           <property name="text">
+            <string>No (default)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Left</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Right</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="stereoSwapEyes">
+          <property name="text">
+           <string>Swap Eyes</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="stereoDepthGroup">
+     <property name="title">
+      <string>Depth</string>
+     </property>
+     <layout class="QFormLayout" name="stereoDepthGroupLayout">
+      <property name="fieldGrowthPolicy">
+       <enum>QFormLayout::AllNonFixedFieldsGrow</enum>
+      </property>
+      <property name="formAlignment">
+       <set>Qt::AlignLeft|Qt::AlignTop</set>
+      </property>
+      <property name="labelAlignment">
+       <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+      </property>
+      <item row="0" column="0">
+       <widget class="QLabel" name="stereoSeparationLabel">
+        <property name="text">
+         <string>Separation:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoSeparation</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <layout class="QHBoxLayout" name="stereoSeparationSliderRow" stretch="1,0">
+        <item>
+         <widget class="QSlider" name="stereoSeparationSlider">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="maximum">
+           <number>1000</number>
+          </property>
+          <property name="pageStep">
+           <number>50</number>
+          </property>
+          <property name="value">
+           <number>200</number>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QDoubleSpinBox" name="stereoSeparation">
+          <property name="decimals">
+           <number>1</number>
+          </property>
+          <property name="minimum">
+           <double>0</double>
+          </property>
+          <property name="maximum">
+           <double>100.0</double>
+          </property>
+          <property name="value">
+           <double>20.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.1</double>
+          </property>
+          <property name="keyboardTracking">
+           <bool>false</bool>
+          </property>
+          <property name="minimumSize">
+           <size>
+            <width>69</width>
+            <height>0</height>
+           </size>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="1" column="0">
+       <widget class="QLabel" name="stereoConvergenceLabel">
+        <property name="text">
+         <string>Convergence:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoConvergence</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="1">
+       <layout class="QHBoxLayout" name="stereoConvergenceSliderRow" stretch="1,0">
+        <item>
+         <widget class="QSlider" name="stereoConvergenceSlider">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="maximum">
+           <number>10000</number>
+          </property>
+          <property name="pageStep">
+           <number>500</number>
+          </property>
+          <property name="value">
+           <number>200</number>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QDoubleSpinBox" name="stereoConvergence">
+          <property name="decimals">
+           <number>1</number>
+          </property>
+          <property name="minimum">
+           <double>0</double>
+          </property>
+          <property name="maximum">
+           <double>1000.0</double>
+          </property>
+          <property name="value">
+           <double>20.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.1</double>
+          </property>
+          <property name="keyboardTracking">
+           <bool>false</bool>
+          </property>
+          <property name="minimumSize">
+           <size>
+            <width>69</width>
+            <height>0</height>
+           </size>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="2" column="0">
+       <widget class="QLabel" name="stereoConvergenceCycleValuesLabel">
+        <property name="text">
+         <string>Convergence Cycle:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoConvergenceCycleValues</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="1">
+       <widget class="QLineEdit" name="stereoConvergenceCycleValues">
+        <property name="toolTip">
+         <string>Comma-separated convergence values from 0 to 1000. Invalid entries and duplicates are skipped.</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="stereoUiGroup">
+     <property name="title">
+      <string>UI Detection</string>
+     </property>
+     <layout class="QFormLayout" name="stereoUiGroupLayout">
+      <property name="fieldGrowthPolicy">
+       <enum>QFormLayout::AllNonFixedFieldsGrow</enum>
+      </property>
+      <property name="formAlignment">
+       <set>Qt::AlignLeft|Qt::AlignTop</set>
+      </property>
+      <property name="labelAlignment">
+       <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+      </property>
+      <item row="0" column="0">
+       <widget class="QLabel" name="stereoUiDetectModeLabel">
+        <property name="text">
+         <string>UI Detection Mode:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoUiDetectMode</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QComboBox" name="stereoUiDetectMode">
+        <item>
+         <property name="text">
+          <string>Off</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Safe</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Advanced</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Unsafe</string>
+         </property>
+        </item>
+       </widget>
+      </item>
+      <item row="1" column="0" colspan="2">
+       <layout class="QHBoxLayout" name="stereoUiDepthControlsRow" stretch="0,1,0,1">
+        <item>
+         <widget class="QLabel" name="stereoUiDepthLabel">
+          <property name="text">
+           <string>UI Depth:</string>
+          </property>
+          <property name="buddy">
+           <cstring>stereoUiDepth</cstring>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <layout class="QHBoxLayout" name="stereoUiDepthRow" stretch="1,0">
+          <item>
+           <widget class="QSlider" name="stereoUiDepth">
+            <property name="minimum">
+             <number>-100</number>
+            </property>
+            <property name="maximum">
+             <number>50</number>
+            </property>
+            <property name="value">
+             <number>0</number>
+            </property>
+            <property name="orientation">
+             <enum>Qt::Orientation::Horizontal</enum>
+            </property>
+            <property name="tickPosition">
+             <enum>QSlider::TickPosition::TicksBelow</enum>
+            </property>
+            <property name="tickInterval">
+             <number>25</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="stereoUiDepthValue">
+            <property name="text">
+             <string>0.0</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+        <item>
+         <widget class="QLabel" name="stereoUiSecondLayerDepthLabel">
+          <property name="text">
+           <string>Second Layer Parallax:</string>
+          </property>
+          <property name="buddy">
+           <cstring>stereoUiSecondLayerDepth</cstring>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <layout class="QHBoxLayout" name="stereoUiSecondLayerDepthRow" stretch="1,0">
+          <item>
+           <widget class="QSlider" name="stereoUiSecondLayerDepth">
+            <property name="minimum">
+             <number>-25</number>
+            </property>
+            <property name="maximum">
+             <number>25</number>
+            </property>
+            <property name="value">
+             <number>0</number>
+            </property>
+            <property name="orientation">
+             <enum>Qt::Orientation::Horizontal</enum>
+            </property>
+            <property name="tickPosition">
+             <enum>QSlider::TickPosition::TicksBelow</enum>
+            </property>
+            <property name="tickInterval">
+             <number>5</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="stereoUiSecondLayerDepthValue">
+            <property name="text">
+             <string>0.0</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+       </layout>
+      </item>
+      <item row="2" column="0">
+       <widget class="QLabel" name="stereoUiDetectThresholdLabel">
+        <property name="text">
+         <string>UI Detection Threshold:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoUiDetectThreshold</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="1">
+       <layout class="QHBoxLayout" name="stereoUiDetectThresholdRow" stretch="1,0">
+        <item>
+         <widget class="QSlider" name="stereoUiDetectThreshold">
+          <property name="minimum">
+           <number>0</number>
+          </property>
+          <property name="maximum">
+           <number>1000</number>
+          </property>
+          <property name="value">
+           <number>80</number>
+          </property>
+          <property name="orientation">
+           <enum>Qt::Orientation::Horizontal</enum>
+          </property>
+          <property name="tickPosition">
+           <enum>QSlider::TickPosition::TicksBelow</enum>
+          </property>
+          <property name="tickInterval">
+           <number>100</number>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="stereoUiDetectThresholdValue">
+          <property name="text">
+           <string>0</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="3" column="0" colspan="2">
+       <layout class="QVBoxLayout" name="stereoUiConditionsContainer">
+        <item>
+         <widget class="QGroupBox" name="stereoUiConditions">
+          <property name="title">
+           <string>Additional UI Detection</string>
+          </property>
+          <layout class="QGridLayout" name="stereoUiConditionsLayout">
+           <item row="0" column="0">
+            <widget class="QCheckBox" name="stereoRejectZTestAlways">
+             <property name="text">
+              <string>UI Detect 1: Reject Z Test Always</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="0">
+            <widget class="QCheckBox" name="stereoStencilRequireZTestGequal">
+             <property name="text">
+              <string>UI Detect 2: Require ZTST GEQUAL/GREATER</string>
+             </property>
+            </widget>
+           </item>
+           <item row="2" column="0">
+            <widget class="QCheckBox" name="stereoRequireZVaries">
+             <property name="text">
+              <string>UI Detect 3: Require Varying Z</string>
+             </property>
+            </widget>
+           </item>
+           <item row="3" column="0">
+            <widget class="QCheckBox" name="stereoRejectFixedQ">
+             <property name="text">
+              <string>UI Detect 4: Reject Fixed Q</string>
+             </property>
+            </widget>
+           </item>
+           <item row="4" column="0">
+            <widget class="QCheckBox" name="stereoUiDetectSkyDepth">
+             <property name="text">
+              <string>UI Detect 5: Sky Depth</string>
+             </property>
+            </widget>
+           </item>
+           <item row="5" column="0">
+            <widget class="QCheckBox" name="stereoUiDetectFst">
+             <property name="text">
+              <string>UI Detect 6: Fixed ST (FST)</string>
+             </property>
+            </widget>
+           </item>
+           <item row="6" column="0">
+            <widget class="QCheckBox" name="stereoUiDetectFullscreenDrawArea">
+             <property name="text">
+              <string>UI Detect: Fullscreen Draw Area</string>
+             </property>
+            </widget>
+           </item>
+           <item row="7" column="0">
+            <widget class="QCheckBox" name="stereoUiDetectFullscreenSprite">
+             <property name="text">
+              <string>UI Detect: Fullscreen Sprite</string>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="4" column="0" colspan="2">
+       <layout class="QVBoxLayout" name="stereoUiLayerConditionsContainer">
+        <item>
+         <widget class="QGroupBox" name="stereoUiLayerConditions">
+          <property name="title">
+           <string>UI Second Layer Detection</string>
+          </property>
+          <layout class="QGridLayout" name="stereoUiLayerConditionsLayout">
+           <item row="0" column="0">
+            <widget class="QCheckBox" name="stereoUiSecondLayerSelector1">
+             <property name="text">
+              <string>UI Second Layer 1: Fullscreen Draw Area</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="0">
+            <widget class="QCheckBox" name="stereoUiSecondLayerSelector2">
+             <property name="text">
+              <string>UI Second Layer 2: Require Z Varies  Reject Fixed Q</string>
+             </property>
+            </widget>
+           </item>
+           <item row="2" column="0">
+            <widget class="QCheckBox" name="stereoUiSecondLayerSelector3">
+             <property name="text">
+              <string>UI Second Layer 3: No Blend Mix</string>
+             </property>
+            </widget>
+           </item>
+           <item row="3" column="0">
+            <widget class="QCheckBox" name="stereoUiSecondLayerSelector4">
+             <property name="text">
+              <string>UI Second Layer 4: No Color Blend Mix</string>
+             </property>
+            </widget>
+           </item>
+           <item row="4" column="0">
+            <widget class="QCheckBox" name="stereoUiSecondLayerSelector5">
+             <property name="text">
+              <string>UI Second Layer 5: Advanced Selector</string>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="stereoPackedGroup">
+     <property name="title">
+      <string>Improved Packed Renderer</string>
+     </property>
+     <layout class="QGridLayout" name="stereoPackedLayout" />
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="stereoPresentationGroup">
+     <property name="title">
+      <string>Presentation Fixes</string>
+     </property>
+     <layout class="QGridLayout" name="stereoPresentationGroupLayout" columnstretch="0,1,0,1">
+      <item row="0" column="0" colspan="4">
+       <widget class="QCheckBox" name="stereoDisableCorrectSbsFramebufferSize">
+        <property name="text">
+         <string>Disable full framebuffer for each eye (Alternative Rendering)</string>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0" colspan="4">
+       <widget class="QCheckBox" name="stereoSbsRemapMono">
+        <property name="text">
+         <string>Picture-in-Picture Fix: Mono SBS Remap</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0" colspan="4">
+       <widget class="QCheckBox" name="stereoProjectionDepth">
+        <property name="text">
+         <string>Projection-aware stereo depth</string>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="0">
+       <widget class="QLabel" name="stereoFeedbackLoopFixLabel">
+        <property name="text">
+         <string>Feedback Loop Fix:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoFeedbackLoopFix</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="1">
+       <widget class="QComboBox" name="stereoFeedbackLoopFix">
+        <item>
+         <property name="text">
+          <string>Off</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Safe</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Moderate</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Full</string>
+         </property>
+        </item>
+       </widget>
+      </item>
+      <item row="3" column="2">
+       <widget class="QLabel" name="stereoSbsRemapFixLabel">
+        <property name="text">
+         <string>SBS Remap Fix:</string>
+        </property>
+        <property name="buddy">
+         <cstring>stereoSbsRemapFix</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="3">
+       <widget class="QComboBox" name="stereoSbsRemapFix">
+        <item>
+         <property name="text">
+          <string>Off</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Safe</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Moderate</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Full</string>
+         </property>
+        </item>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="stereoRenderingGroup">
+     <property name="title">
+      <string>Rendering Fixes</string>
+     </property>
+     <layout class="QGridLayout" name="stereoRenderingGroupLayout">
+      <item row="0" column="0">
+       <widget class="QCheckBox" name="stereoCloseDepthFix">
+        <property name="text">
+         <string>Depth Fix: God of War, Gun</string>
+        </property>
+        <property name="toolTip">
+         <string>Depth Fix: God of War, Gun</string>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QCheckBox" name="stereoSkyFix">
+        <property name="text">
+         <string>Sky Fix: Killzone, Gran Turismo 4</string>
+        </property>
+        <property name="toolTip">
+         <string>Sky Fix: Killzone, Gran Turismo 4</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0">
+       <widget class="QCheckBox" name="stereoRequireRtaCorrection">
+        <property name="text">
+         <string>Shadows Fix 0: Target Alpha Correction (CoD, Medal of Honor)</string>
+        </property>
+        <property name="toolTip">
+         <string>Disable stereo displacement for draws using target alpha correction, such as CoD and Medal of Honor shadows. With the improved packed renderer enabled, render mono draws in both eyes. Works independently of Shadows Fix 1.</string>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="0">
+       <widget class="QCheckBox" name="stereoFixStencilShadows1">
+        <property name="text">
+         <string>Shadows Fix 1: Fix Stencil Shadows (Tekken 5, MGS 3, MK)</string>
+        </property>
+        <property name="toolTip">
+         <string>Disable stereo displacement for stencil shadow passes in Tekken 5, MGS 3, and MK. With the improved packed renderer enabled, render mono draws in both eyes.</string>
+        </property>
+       </widget>
+      </item>
+      <item row="4" column="0">
+       <widget class="QCheckBox" name="stereoFixStencilShadows2">
+        <property name="text">
+         <string>Shadows Fix 2: Alternate Stencil Shadows (Flatout)</string>
+        </property>
+        <property name="toolTip">
+         <string>Keep untextured, destination-alpha-tested offscreen shadow masks at screen depth, as in FlatOut 2. Preserve stereo depth for scene geometry and depth passes. With the improved packed renderer enabled, render masks in both eyes. Enable per game as needed.</string>
+        </property>
+       </widget>
+      </item>
+      <item row="5" column="0">
+       <widget class="QCheckBox" name="stereoFixStencilShadows3">
+        <property name="text">
+         <string>Shadows Fix 3: Fix Stencil Shadows (God of War)</string>
+        </property>
+        <property name="toolTip">
+         <string>Alternate stencil shadow fix for God of War.</string>
+        </property>
+       </widget>
+      </item>
+      <item row="6" column="0">
+       <widget class="QCheckBox" name="stereoFixStencilShadows4">
+        <property name="text">
+         <string>Shadows Fix 4: Correct Inverted Depth Shadows</string>
+        </property>
+        <property name="toolTip">
+         <string>Correct stereo depth for alpha-only shadows that use inverted 24-bit depth, as in Jak II.</string>
+        </property>
+       </widget>
+      </item>
+      <item row="7" column="0">
+       <widget class="QCheckBox" name="stereoRejectRegionRect">
+        <property name="text">
+         <string>PostFX Overlay Fix 1: Reject Region Rect</string>
+        </property>
+        <property name="toolTip">
+         <string>PostFX Overlay Fix 1: Reject Region Rect</string>
+        </property>
+       </widget>
+      </item>
+      <item row="8" column="0">
+       <widget class="QCheckBox" name="stereoRejectTfxDecal">
+        <property name="text">
+         <string>PostFX Overlay Fix 2: Reject TFX Decal</string>
+        </property>
+        <property name="toolTip">
+         <string>PostFX Overlay Fix 2: Reject TFX Decal</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <spacer name="stereoscopyVerticalSpacer">
+     <property name="orientation">
+      <enum>Qt::Vertical</enum>
+     </property>
+     <property name="sizeHint" stdset="0">
+      <size>
+       <width>20</width>
+       <height>0</height>
+      </size>
+     </property>
+    </spacer>
+   </item>
+  </layout>
+ </widget>
+ <resources />
+ <connections />
+</ui>

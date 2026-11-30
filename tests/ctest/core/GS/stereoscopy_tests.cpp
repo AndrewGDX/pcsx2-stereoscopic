@@ -3,6 +3,7 @@
 
 // Stereoscopy configuration and presentation regression tests. (AI-assisted)
 #include "Config.h"
+#include "GS/Renderers/Common/GSDevice.h"
 #include "GS/Renderers/Common/GSPackedStereo.h"
 #include "GS/Renderers/Common/GSStereoPresentation.h"
 #include "common/MemorySettingsInterface.h"
@@ -156,4 +157,22 @@ TEST(Stereoscopy, DisplayXRReadinessIsRuntimeOnly)
 	EXPECT_EQ(restored.StereoMode, GSStereoMode::DisplayXR);
 	EXPECT_FALSE(restored.StereoDisplayXRReady);
 	EXPECT_EQ(restored.GetStereoRenderMode(), GSStereoMode::Off);
+}
+
+// A convergence-only change must upload a new VS buffer, even when separation is unchanged.
+TEST(Stereoscopy, ConvergenceOnlyChangesInvalidateUniformCache)
+{
+    GSHWDrawConfig::VSConstantBuffer cache;
+    GSHWDrawConfig::VSConstantBuffer next;
+    next.stereo_params = GSVector4(0.037f, 0.0f, 0.0f, 1.0f);
+    EXPECT_TRUE(cache.Update(next));
+    for (const float convergence : {20.0f, 80.0f, 1000.0f, 0.0f})
+    {
+        SCOPED_TRACE(convergence);
+        next.stereo_params.y = convergence * convergence * 50.0f;
+        EXPECT_TRUE(cache.Update(next));
+        EXPECT_FLOAT_EQ(cache.stereo_params.y, next.stereo_params.y);
+        EXPECT_FLOAT_EQ(cache.stereo_params.x, 0.037f);
+        EXPECT_FALSE(cache.Update(next));
+    }
 }

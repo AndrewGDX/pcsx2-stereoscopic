@@ -32,6 +32,8 @@ struct QuickMenuView: View {
     let activePadLayoutName: String
     let activeControllerSkinName: String
 
+    let onStereoOverlay: () -> Void
+    let onCycleConvergence: () -> Void
     let onCycleOSD: () -> Void
     let onOpen: (QuickMenuDestination) -> Void
     let onClearCache: () -> Void
@@ -577,6 +579,18 @@ struct QuickMenuView: View {
             action: onCycleOSD
         )
         .accessibilityHint(settings.localized("Cycles the on-screen display"))
+        if vmMenuAvailable {
+            OverlayActionRow(controllerNavigationID: ControllerTargetID.stereoOverlay, label: "Stereo Overlay", systemImage: "slider.horizontal.3") {
+                onResume()
+                onStereoOverlay()
+            }
+            OverlayActionRow(controllerNavigationID: ControllerTargetID.cycleConvergence, label: "Cycle Convergence", systemImage: "arrow.triangle.2.circlepath") {
+                onResume()
+                onCycleConvergence()
+            }
+        }
+
+
 
         OverlayToggleRow(
             controllerNavigationID: ControllerTargetID.virtualPad,

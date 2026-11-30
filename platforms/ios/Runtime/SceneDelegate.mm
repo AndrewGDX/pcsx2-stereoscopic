@@ -40,6 +40,7 @@
 #include "pcsx2/vtlb.h"               // vtlb_FastmemAreaUnavailable
 #include "pcsx2/SIO/Memcard/MemoryCardFile.h"
 #include "pcsx2/ImGui/ImGuiManager.h"
+#include "pcsx2/ImGui/StereoscopyOverlay.h"
 #include "IconsFontAwesome.h"
 
 #include "common/Darwin/DarwinMisc.h"
@@ -237,6 +238,12 @@ std::atomic<bool> s_loadLastSaveStateOnBoot{false};
             s_settings_interface->Save();
         }
         Host::Internal::SetBaseSettingsLayer(s_settings_interface);
+        StereoscopyOverlay::SetDefaultPadChordEnabled(true);
+        StereoscopyOverlay::SetCommitHandler([](bool, const std::string&, const StereoscopyOverlay::SettingsTransaction&) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[NSNotificationCenter defaultCenter] postNotificationName:@"ARMSX2StereoscopyChanged" object:nil];
+            });
+        });
         std::string secretsPath = dataRoot + "/PCSX2-iOS-secrets.ini";
         s_secrets_settings_interface = new INISettingsInterface(secretsPath);
         s_secrets_settings_interface->Load();
@@ -478,6 +485,8 @@ std::atomic<bool> s_loadLastSaveStateOnBoot{false};
 }
 
 - (void)sceneWillResignActive:(UIScene *)scene {
+    StereoscopyOverlay::RequestClose();
+    Host::RunOnCPUThread([] { ARMSX2ResetStereoInput(); });
 // NVM save when app loses focus
     if (s_vmThreadActive.load(std::memory_order_relaxed) && !BiosPath.empty()) {
         cdvdSaveNVRAM();

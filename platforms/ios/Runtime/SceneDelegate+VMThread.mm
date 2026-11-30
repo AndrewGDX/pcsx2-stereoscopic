@@ -548,6 +548,7 @@ static void ARMSX2StartJITKeepalive()
                     }
                 }
 
+                ARMSX2ResetStereoInput();
                 VMManager::Shutdown(false);
             } else {
                 Console.Error("VM Thread: VMManager::Initialize failed!");

@@ -31,6 +31,7 @@ typedef NS_ENUM(NSInteger, ARMSX2PadButton) {
 @property (nonatomic, copy, nonnull) NSString *fileName;
 @property (nonatomic, strong, nullable) NSDate *modifiedDate;
 @property (nonatomic, strong, nullable) NSData *previewPNGData;
+
 @end
 
 @interface ARMSX2BIOSInfo : NSObject
@@ -414,4 +415,13 @@ typedef void (^ARMSX2RetroAchievementsCompletion)(BOOL success, NSString * _Nonn
 // Fires once within 3 seconds with a PNG of the last presented frame, or nil.
 + (void)capturePausedFrameWithCompletion:(nonnull void (^)(NSData *_Nullable png))completion;
 
+@end
+
+@interface ARMSX2Bridge (Stereoscopy)
+// Stereoscopy metadata and actions share the core's production setting inventory.
++ (nonnull NSArray<NSDictionary<NSString *, id> *> *)stereoscopySettings;
++ (nonnull NSDictionary<NSString *, NSString *> *)stereoscopyValuesForISO:(nullable NSString *)isoName perGame:(BOOL)perGame;
++ (void)toggleStereoscopyOverlay;
++ (void)closeStereoscopyOverlay;
++ (void)cycleStereoConvergence;
 @end

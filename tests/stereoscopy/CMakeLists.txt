@@ -40,3 +40,7 @@ foreach(api IN ITEMS android desktop)
     endif()
     add_test(NAME stereo_overlay_${api}_tests COMMAND stereo_overlay_${api}_tests)
 endforeach()
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME stereoscopy_ui_coverage
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ui_coverage.py")

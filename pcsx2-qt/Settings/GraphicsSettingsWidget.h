@@ -12,6 +12,7 @@
 #include "ui_GraphicsMediaCaptureSettingsTab.h"
 #include "ui_GraphicsPostProcessingSettingsTab.h"
 #include "ui_GraphicsSettingsHeader.h"
+#include "ui_GraphicsStereoscopySettingsTab.h"
 #include "ui_GraphicsSoftwareRenderingSettingsTab.h"
 #include "ui_GraphicsTextureReplacementSettingsTab.h"
 #include "ui_GraphicsUpscalingFixesSettingsTab.h"
@@ -49,9 +50,12 @@ private Q_SLOTS:
 private:
 	GSRendererType getEffectiveRenderer() const;
 	void updateRendererDependentOptions();
+	void setupStereoscopyTab();
+	void updateStereoscopyOptions();
 	void populateUpscaleMultipliers(u32 max_upscale_multiplier);
 
 	Ui::GraphicsSettingsHeader m_header;
+	Ui::GraphicsStereoscopySettingsTab m_stereo;
 	Ui::GraphicsDisplaySettingsTab m_display;
 	Ui::GraphicsHardwareRenderingSettingsTab m_hw;
 	Ui::GraphicsSoftwareRenderingSettingsTab m_sw;

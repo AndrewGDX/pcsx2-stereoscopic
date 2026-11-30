@@ -66,6 +66,7 @@ struct PerGameCategoryDetail: View {
 
     private var graphicsTab: some View {
         GraphicsTab(
+            stereoscopy: $draft.stereoscopy,
             enabled: $draft.enabled,
             enableGameDBHardwareFixes: $draft.enableGameDBHardwareFixes,
             trilinearUseGlobalSentinel: PerGameSettingsDraft.trilinearUseGlobalSentinel,

@@ -145,6 +145,7 @@ target_sources(pcsx2-qt PRIVATE
 	Settings/GameSummaryWidget.h
 	Settings/GameSummaryWidget.ui
 	Settings/GraphicsAdvancedSettingsTab.ui
+	Settings/GraphicsStereoscopySettingsTab.ui
 	Settings/GraphicsDisplaySettingsTab.ui
 	Settings/GraphicsHardwareFixesSettingsTab.ui
 	Settings/GraphicsHardwareRenderingSettingsTab.ui

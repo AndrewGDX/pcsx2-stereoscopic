@@ -65,6 +65,7 @@ namespace StereoscopyOverlay
 	using CommitHandler = std::function<void(bool game, const std::string& identity, const SettingsTransaction& edits)>;
 	void SetCommitHandler(CommitHandler handler);
 	std::span<const Setting> GetSettings();
+	const char* GetDescription(std::string_view key);
 	bool IsEnabled(const Setting& setting, const Pcsx2Config::GSOptions& options);
 
 	struct Layout
@@ -79,6 +80,7 @@ namespace StereoscopyOverlay
 	// CPU thread lifecycle/input. Rendering only reads a synchronized snapshot.
 	bool IsOpen();
 	void Toggle();
+	void ToggleFromPauseMenu();
 	// Layer replacement already reloads settings; input handlers must defer that reload. (AI-assisted)
 	void Close(bool reload_game_settings = true);
 	// Queue a close without holding input/settings locks; ignore requests from an earlier opening. (AI-assisted)

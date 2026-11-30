@@ -98,6 +98,9 @@ struct GraphicsSettingsView: View {
     var body: some View {
         Form {
             Section {
+                NavigationLink("Stereoscopic 3D") { StereoscopySettingsView() }
+            }
+            Section {
                 Toggle(settings.localized("GS Multi-threading"), isOn: Binding(
                     get: { settings.backThreadMode != 0 },
                     set: { settings.backThreadMode = $0 ? 1 : 0 }

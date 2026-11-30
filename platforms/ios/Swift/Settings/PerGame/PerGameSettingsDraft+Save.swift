@@ -94,6 +94,15 @@ extension PerGameSettingsDraft {
             .enableGameDBHardwareFixes: enabled && enableGameDBHardwareFixes
         ]
         ARMSX2Bridge.setGameSettings(settingsDict, forISO: savesToRunningGame ? nil : game.bootName)
+        let target = savesToRunningGame ? nil : game.bootName
+        for key in StereoscopySetting.all.map(\.id) + ["StereoConvergenceCycleValues"] {
+            if enabled, let value = stereoscopy[key] {
+                ARMSX2Bridge.setPerGameINIString("EmuCore/GS", key: key, value: value, forISO: target)
+            } else {
+                ARMSX2Bridge.deletePerGameINIValue("EmuCore/GS", key: key, forISO: target)
+            }
+        }
+        if savesToRunningGame { ARMSX2Bridge.applyGraphicsSettingsNow() }
         savePerGameCompatibility()
         return true
     }

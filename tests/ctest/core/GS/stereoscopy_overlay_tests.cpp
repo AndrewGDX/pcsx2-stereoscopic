@@ -12,6 +12,7 @@
 #include "common/SettingsWrapper.h"
 #include <gtest/gtest.h>
 #include <set>
+#include <algorithm>
 
 namespace
 {
@@ -174,8 +175,14 @@ TEST(StereoscopyOverlay, AddsBothDefaultsOnceAndPreservesCustomBindings)
 	StereoscopyOverlay::MigrateHotkey(settings);
 	auto bindings = settings.GetStringList("Hotkeys", StereoscopyOverlay::HOTKEY);
 	ASSERT_EQ(bindings.size(), 2u);
-	EXPECT_EQ(bindings[0], "Keyboard/Control & Keyboard/Shift & Keyboard/F1");
-	EXPECT_EQ(bindings[1], StereoscopyOverlay::PAD_CHORD);
+	std::vector<std::string> expected{"Keyboard/Control & Keyboard/Shift & Keyboard/F1", StereoscopyOverlay::PAD_CHORD};
+	std::sort(bindings.begin(), bindings.end());
+	std::sort(expected.begin(), expected.end());
+	EXPECT_EQ(bindings, expected);
+	StereoscopyOverlay::MigrateHotkey(settings);
+	bindings = settings.GetStringList("Hotkeys", StereoscopyOverlay::HOTKEY);
+	std::sort(bindings.begin(), bindings.end());
+	EXPECT_EQ(bindings, expected);
 	settings.SetStringList("Hotkeys", StereoscopyOverlay::HOTKEY, {"Keyboard/F12"});
 	StereoscopyOverlay::MigrateHotkey(settings);
 	EXPECT_EQ(settings.GetStringList("Hotkeys", StereoscopyOverlay::HOTKEY), std::vector<std::string>{"Keyboard/F12"});

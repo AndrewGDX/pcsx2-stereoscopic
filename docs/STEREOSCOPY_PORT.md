@@ -60,8 +60,9 @@ draw-state derivation, then evaluates depth and applies both eye transforms on e
 draw. The mono device row emitter, copy runs, burst memoization, and native
 stencil-counter shortcuts remain bypassed for stereo.
 
-Shared Vulkan, OpenGL, Metal and Direct3D interfaces/shaders are adapted; native iOS
-settings and the desktop Qt stereoscopy tab are outside this Android-first port.
+Shared Vulkan, OpenGL, Metal and Direct3D interfaces/shaders are adapted. The
+production settings are exposed in desktop Qt, SDL/fullscreen, Android and native
+iOS; see the UI parity update below. Debug Rendering remains excluded.
 
 ## Build and checks
 
@@ -236,3 +237,70 @@ comparisons and the debug APK when collecting assertions/crash reports.
 | --- | --- | ---: | --- |
 | Release | `ARMCSX2-stereoscopic-stereo-repair1-release.apk` | 60,629,340 | `8f6dc9d8077844d6142b5cc6b0c0e370a7b47f600be48c1903920c65339d1a62` |
 | Debug | `ARMCSX2-stereoscopic-stereo-repair1-debug.apk` | 95,559,232 | `acf070acfcb64fea36fb65e6e2e6e1e623af16e4cf715d66a9bdc75e25678547` |
+
+## Cross-platform settings UI (2026-11-30)
+
+Qt desktop, SDL/fullscreen, Android and iOS expose the same 40 production stereo
+settings plus the convergence sequence. The visible groups follow the PCSX2
+reference: Stereo Output, Depth, UI Detection, Additional UI Detection, UI Second
+Layer Detection, Improved Packed Renderer, Presentation Fixes and Rendering Fixes.
+The desktop form and descriptions come from the local PCSX2 stereoscopy checkout;
+debug-rendering controls are intentionally omitted. Existing setting names, mode
+values and defaults are retained. DisplayXR remains Android-only.
+
+The Qt tab uses the existing global/per-game binders. Fullscreen settings use the
+core inventory, including dependency gating and inheritance. Android keeps its
+existing persistence and reset behavior, with visible section headers and disabled
+dependent controls. Native iOS reads the inventory through its Objective-C bridge,
+uses the existing INI store, and includes stereo changes in per-game drafts and
+save/cancel fingerprints. The iOS quick menu and fullscreen pause menu provide
+Stereo Overlay and Cycle Convergence actions. iOS direct touch/controller input
+uses the common capture policy and resets on VM teardown, backgrounding and
+controller removal. Overlay commits notify native iOS settings to refresh.
+
+The default-binding migration regression compares the complete binding list
+without relying on unordered settings-storage iteration order. It also verifies
+that repeating migration does not duplicate defaults. Production binding order
+and custom bindings are unchanged.
+
+The reported stuck-convergence behavior has not been reproduced by code tests.
+Coverage checks convergence values 0, 20, 80 and 1000 through Android storage/INI
+export, cached renderer submissions, and vertex-uniform cache invalidation with
+unchanged separation. No speculative change to the source depth formula is made.
+
+UI inventory coverage can be run without emulator dependencies:
+
+```sh
+python3 tests/stereoscopy/test_ui_coverage.py
+```
+
+This update is validated through builds and automated tests only. No application,
+physical device or emulator is launched, and no visual correctness or gameplay
+performance claim is made. The existing host-test VFS adapter described above is
+still needed for unrelated x86 FPU interfaces on this Intel macOS host. Platform
+ARM64 builds are also covered by the branch's GitHub Actions workflow.
+
+Local checks for this update:
+
+- Android GitHub debug APK built; **496 unit tests passed, 9 skipped**.
+- Intel macOS Qt application built with the existing host-test adapter;
+  **45 core stereoscopy/input tests and 67 GS regression tests passed**.
+- Standalone CTest: **4 targets passed**, including native policy/input/ImGui
+  tests and frontend settings-inventory coverage.
+- iOS ARM64 simulator core built. The settings view passed standalone Swift 6
+  strict-concurrency type-checking, native bridge/input compilation checks passed,
+  and **48 relevant iOS source/bridge/settings checks passed**.
+- Offline shaders: **480 variants compiled and 48 vertex/fragment interfaces
+  linked** across Vulkan, desktop OpenGL, GLES 3.1 and GLES 3.2.
+
+Linux SDL is a Linux-only target; its shared fullscreen UI compiled in the local
+core builds, and the actual SDL executable and Windows/desktop ARM64 targets are
+left to GitHub Actions. These checks do not replace gameplay or visual testing.
+
+The full iOS Release app build attempt on this host's iOS Simulator 26.2 SDK
+reported Swift expression type-checking timeouts in four unchanged files:
+`SavedPaletteColor.swift`, `CheatsPatchesManagerView.swift`, `ReportSheet.swift`,
+and `GameScreenView.swift`. The full application build is therefore not claimed
+to pass locally. The new settings cache is isolated to the main actor and passes
+its focused Swift 6 check. No unrelated SwiftUI refactor is included to work
+around those host compiler limits; GitHub Actions uses its configured Xcode runner.
