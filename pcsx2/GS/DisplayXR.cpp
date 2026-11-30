@@ -43,10 +43,8 @@ namespace
 	std::string reason;
 	JavaVM* vm = nullptr;
 	jweak owner = nullptr, activity = nullptr;
-	struct Geometry
-	{
-		int x = 0, y = 0, width = 0, height = 0, display = 0;
-	} geometry;
+	using Geometry = DisplayXRPolicy::WindowGeometry;
+	Geometry geometry;
 
 	// Ported from PPSSPP 107f58c680: the OpenXR loader caches the thread's JNIEnv.
 	// A native thread we attach must remain attached until it exits.
@@ -796,7 +794,12 @@ namespace
 		GSDeviceVK* vk;
 		std::unique_ptr<XR> xr;
 		uint64_t sessionGeneration = 0;
-		std::shared_ptr<SharedImage> output;
+		DisplayXRPolicy::WindowBinding windowBinding;
+		// DisplayXR caches only the most recently imported input and overlay.
+		// Keep their identities stable; slots retain old pairs across a resize.
+		std::shared_ptr<SharedImage> input, overlay, output;
+		VkSemaphore inputsAvailable = VK_NULL_HANDLE;
+		bool inputsPending = false;
 		unsigned diagnostic_frames = 0;
 		double diagnostic_weave_ms = 0, diagnostic_submit_ms = 0;
 
@@ -837,6 +840,13 @@ namespace
 				std::lock_guard<std::mutex> lock(xrMutex);
 				xr.reset();
 			}
+			windowBinding.Reset();
+			if (inputsAvailable)
+				vkDestroySemaphore(vk->GetDevice(), inputsAvailable, nullptr);
+			inputsAvailable = VK_NULL_HANDLE;
+			inputsPending = false;
+			input.reset();
+			overlay.reset();
 			output.reset();
 		}
 		bool InitSlot(Slot& slot, int width, int height, bool reset_pool = true)
@@ -906,15 +916,25 @@ namespace
 					return false;
 				}
 			}
-			if (!slot.input || !slot.input->valid || !slot.overlay || !slot.overlay->valid || slot.input->width != width || slot.input->height != height)
+			if (!inputsAvailable)
 			{
-				slot.input = std::make_shared<SharedImage>(vk);
-				slot.overlay = std::make_shared<SharedImage>(vk);
-				if (!slot.input->Create(width, height) || !slot.overlay->Create(width, height))
+				VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+				if (vkCreateSemaphore(vk->GetDevice(), &sem, nullptr, &inputsAvailable) != VK_SUCCESS)
 				{
 					return false;
 				}
 			}
+			if (!input || !input->valid || !overlay || !overlay->valid || input->width != width || input->height != height)
+			{
+				auto nextInput = std::make_shared<SharedImage>(vk);
+				auto nextOverlay = std::make_shared<SharedImage>(vk);
+				if (!nextInput->Create(width, height) || !nextOverlay->Create(width, height))
+					return false;
+				input = std::move(nextInput);
+				overlay = std::move(nextOverlay);
+			}
+			slot.input = input;
+			slot.overlay = overlay;
 			return !reset_pool || vkResetCommandPool(vk->GetDevice(), slot.pool, 0) == VK_SUCCESS;
 		}
 		bool Session()
@@ -997,11 +1017,15 @@ namespace
 			{
 				return false;
 			}
-			VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+			// The previous post-weave submit waits the runtime release fence before
+			// signalling inputsAvailable. Wait it on the GPU before overwriting the
+			// shared pair, including when we are presenting passthrough or fallback.
+			const VkSemaphore inputWaits[] = {complete, inputsAvailable};
+			const VkPipelineStageFlags stages[] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
 			VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-			submit.waitSemaphoreCount = 1;
-			submit.pWaitSemaphores = &complete;
-			submit.pWaitDstStageMask = &stage;
+			submit.waitSemaphoreCount = inputsPending ? 2 : 1;
+			submit.pWaitSemaphores = inputWaits;
+			submit.pWaitDstStageMask = stages;
 			submit.commandBufferCount = 1;
 			submit.pCommandBuffers = &slot.cmd[0];
 			submit.signalSemaphoreCount = 1;
@@ -1010,6 +1034,7 @@ namespace
 			{
 				return false;
 			}
+			inputsPending = false;
 			struct PresentSignal
 			{
 				VkQueue queue;
@@ -1046,7 +1071,9 @@ namespace
 			const auto weave_start = diagnostics ? Clock::now() : Clock::time_point{};
 			{
 				std::lock_guard<std::mutex> lock(xrMutex);
-				ok = ok && Succeeded(xr->bind(xr->session, &submission.bind), "xrWeaveBindWindow2DXR") &&
+				ok = ok && windowBinding.Update(geo, [&] {
+					return Succeeded(xr->bind(xr->session, &submission.bind), "xrWeaveBindWindow2DXR");
+				}) &&
 				     Succeeded(xr->weave(xr->session, &submission.info, &out), "xrWeaveSubmitDXR");
 			}
 			if (diagnostics)
@@ -1135,7 +1162,9 @@ namespace
 			submit.waitSemaphoreCount = wait ? 1 : 0;
 			submit.pWaitSemaphores = &wait;
 			submit.pCommandBuffers = &slot.cmd[1];
-			submit.pSignalSemaphores = &complete;
+			const VkSemaphore outputSignals[] = {complete, inputsAvailable};
+			submit.signalSemaphoreCount = 2;
+			submit.pSignalSemaphores = outputSignals;
 			vkResetFences(vk->GetDevice(), 1, &slot.fence);
 			if (vkQueueSubmit(vk->GetGraphicsQueue(), 1, &submit, slot.fence) != VK_SUCCESS)
 			{
@@ -1143,6 +1172,7 @@ namespace
 			}
 			presentSignal.pending = false;
 			slot.submitted = true;
+			inputsPending = true;
 			if (diagnostics)
 			{
 				diagnostic_submit_ms += std::chrono::duration<double, std::milli>(Clock::now() - submit_start).count();

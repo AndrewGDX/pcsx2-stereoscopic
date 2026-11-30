@@ -71,6 +71,13 @@ Capture identity survives command-buffer spills. Surface loss closes the session
 teardown releases resources before destroying the Vulkan device. There is no per-frame CPU
 pixel readback or device-idle wait.
 
+The shared input and overlay buffer identities stay constant until their dimensions change,
+avoiding churn in the runtime's single-entry Vulkan import caches. Per-frame slots retain
+the buffers through their last GPU use, including across resize. A GPU semaphore orders the
+next input writes after the previous runtime release and output copy; reuse adds no CPU wait.
+Window geometry is bound once per session and again only when its origin, size or display
+changes. Failed binds are retried without caching the failed geometry.
+
 The OpenXR loader and its application Context remain alive for the process. Native threads
 attached by the bridge remain attached until thread exit, preserving the loader's cached
 JNIEnv. Activity generations reject stale probe results and frame submissions. Savestate

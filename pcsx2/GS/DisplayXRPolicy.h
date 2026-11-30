@@ -3,9 +3,35 @@
 #pragma once
 #include <vector>
 #include <cstdint>
+#include <optional>
 
 namespace DisplayXRPolicy
 {
+	struct WindowGeometry
+	{
+		int x = 0, y = 0, width = 0, height = 0, display = 0;
+		bool operator==(const WindowGeometry&) const = default;
+	};
+
+	class WindowBinding
+	{
+	public:
+		template <typename Bind>
+		bool Update(const WindowGeometry& next, Bind&& bind)
+		{
+			if (geometry && *geometry == next)
+				return true;
+			if (!bind())
+				return false;
+			geometry = next;
+			return true;
+		}
+		void Reset() { geometry.reset(); }
+
+	private:
+		std::optional<WindowGeometry> geometry;
+	};
+
 	inline constexpr int Mode = 5;
 	inline bool RenderStereo(bool runtime, bool graphics) { return runtime && graphics; }
 	inline bool Weave(bool render_stereo, bool foreground, bool gameplay, bool camera, bool geometry)

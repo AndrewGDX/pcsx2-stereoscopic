@@ -2,6 +2,46 @@
 #include "GS/DisplayXRPolicy.h"
 #include <gtest/gtest.h>
 
+TEST(DisplayXR, WindowBindingSkipsUnchangedFramesAndRebindsEveryGeometryField)
+{
+	DisplayXRPolicy::WindowBinding binding;
+	DisplayXRPolicy::WindowGeometry geometry{0, 0, 2560, 1600, 0};
+	int calls = 0;
+	const auto bind = [&] { ++calls; return true; };
+	ASSERT_TRUE(binding.Update(geometry, bind));
+	for (int frame = 0; frame < 60; frame++)
+		ASSERT_TRUE(binding.Update(geometry, bind));
+	EXPECT_EQ(calls, 1);
+	for (int* field : {&geometry.x, &geometry.y, &geometry.width, &geometry.height, &geometry.display})
+	{
+		++*field;
+		ASSERT_TRUE(binding.Update(geometry, bind));
+		ASSERT_TRUE(binding.Update(geometry, bind));
+	}
+	EXPECT_EQ(calls, 6);
+	// A new session must receive a bind even when the window has not moved.
+	binding.Reset();
+	EXPECT_TRUE(binding.Update(geometry, bind));
+	EXPECT_EQ(calls, 7);
+}
+
+TEST(DisplayXR, FailedWindowBindRetriesWithoutCachingTheFailedGeometry)
+{
+	DisplayXRPolicy::WindowBinding binding;
+	const DisplayXRPolicy::WindowGeometry original{0, 0, 2560, 1600, 0};
+	auto moved = original;
+	moved.x = 20;
+	EXPECT_FALSE(binding.Update(original, [] { return false; }));
+	EXPECT_TRUE(binding.Update(original, [] { return true; }));
+	EXPECT_FALSE(binding.Update(moved, [] { return false; }));
+	int calls = 0;
+	const auto bind = [&] { ++calls; return true; };
+	EXPECT_TRUE(binding.Update(original, bind));
+	EXPECT_EQ(calls, 0);
+	EXPECT_TRUE(binding.Update(moved, bind));
+	EXPECT_EQ(calls, 1);
+}
+
 TEST(DisplayXR, DetectionPreservesOrdinaryChoicesAndRetainsUnavailableSelection)
 {
 	EXPECT_EQ(DisplayXRPolicy::ModeChoices(false, 1), (std::vector<int>{0, 1, 2, 3, 4}));
