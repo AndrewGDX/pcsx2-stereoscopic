@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+    xmlns:tools="http://schemas.android.com/tools"
+    xmlns:metavr="http://schemas.meta.com/metavr-sdk">
+
+    <metavr:uses-metavr-sdk metavr:minSdkVersion="61" metavr:targetSdkVersion="207" />
 
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -99,6 +102,8 @@
              release build without flipping debuggable on (which would also
              change the JIT path and skew the numbers). -->
         <profileable android:shell="true" tools:targetApi="29" />
+
+        <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s|vrglasses" />
 
         <meta-data android:name="android.max_aspect" android:value="2.4" />
 

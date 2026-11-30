@@ -10,6 +10,7 @@ add_executable(stereoscopy_policy_tests
     ../ctest/core/GS/stereoscopy_shadow_tests.cpp
     packed_stereo_tests.cpp
     displayxr_policy_tests.cpp
+    meta_stereo_policy_tests.cpp
     displayxr_submission_tests.cpp)
 target_include_directories(stereoscopy_policy_tests PRIVATE "${ARMSX2_ROOT}/pcsx2"
     "${ARMSX2_ROOT}/platforms/android/app/src/main/cpp"

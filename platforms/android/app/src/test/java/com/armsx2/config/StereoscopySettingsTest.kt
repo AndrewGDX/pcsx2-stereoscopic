@@ -74,6 +74,22 @@ class StereoscopySettingsTest {
         assertEquals("DisplayXR", Settings().readFromIni(ini).stereoscopy.stereoMode)
     }
 
+    @Test fun metaSelectionSurvivesPersistenceAndGameOverrides() {
+        val global = Settings(stereoscopy = StereoscopySettings(stereoMode = "meta"))
+        assertEquals("meta", Settings.fromJson(global.toJson()).stereoscopy.stereoMode)
+        val perGame = Settings.merge(global, JSONObject().put("stereoMode", "Off"))
+        assertEquals("Off", perGame.stereoscopy.stereoMode)
+        assertEquals("meta", global.stereoscopy.stereoMode)
+        val ini = linkedMapOf<String, String>()
+        global.stereoscopy.emitted { key, _, raw -> ini["EmuCore/GS/$key"] = raw }
+        assertEquals("meta", Settings().readFromIni(ini).stereoscopy.stereoMode)
+        val edits = JSONObject().put("stereoMode", "Off")
+        StereoscopyStore.mergeEdits(edits, arrayOf("StereoMode"), arrayOf("meta"))
+        assertEquals("meta", edits.getString("stereoMode"))
+        StereoscopyStore.mergeEdits(edits, arrayOf("StereoMode"), arrayOf(null))
+        assertEquals("meta", Settings.merge(global, edits).stereoscopy.stereoMode)
+    }
+
     @Test fun convergenceBoundariesReachNativeIniWithoutChangingSeparation() {
         val base = Settings(stereoscopy = StereoscopySettings(stereoSeparation = 37.0f))
         for (value in listOf(0.0f, 20.0f, 80.0f, 1000.0f)) {

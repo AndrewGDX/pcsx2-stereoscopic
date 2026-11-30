@@ -3,6 +3,7 @@
 
 #include "GS/Renderers/OpenGL/GLContext.h"
 #include "GS/Renderers/OpenGL/GSDeviceOGL.h"
+#include "ImGui/StereoscopyDrawing.h"
 #include "GS/Renderers/OpenGL/GLLibretro.h"
 #include "GS/Renderers/OpenGL/GLState.h"
 #include "GS/Renderers/Common/GSFramebufferFetchPolicy.h"
@@ -3854,16 +3855,20 @@ void GSDeviceOGL::RenderImGui()
 	GSVector4i last_scissor = GSVector4i::xffffffff();
 
 	// Render command lists
-	for (int n = 0; n < draw_data->CmdLists.Size; n++)
+	const bool meta_stereo = GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady;
+	const int eye_count = meta_stereo ? 2 : 1;
+	for (int pass = 0; pass < draw_data->CmdLists.Size * eye_count; pass++)
 	{
-		const ImDrawList* cmd_list = draw_data->CmdLists[n];
+		const float eye_offset = static_cast<float>(pass / draw_data->CmdLists.Size) * draw_data->DisplaySize.x;
+		const ImDrawList* cmd_list = draw_data->CmdLists[pass % draw_data->CmdLists.Size];
 
 		// Different vertex format.
 		u32 vertex_start;
 		{
 			const u32 size = static_cast<u32>(cmd_list->VtxBuffer.Size) * sizeof(ImDrawVert);
 			auto res = m_vertex_stream_buffer->Map(sizeof(ImDrawVert), size);
-			std::memcpy(res.pointer, cmd_list->VtxBuffer.Data, size);
+			StereoscopyDrawing::CopyEyeVertices(reinterpret_cast<ImDrawVert*>(res.pointer),
+				cmd_list->VtxBuffer.Data, cmd_list->VtxBuffer.Size, eye_offset);
 			vertex_start = res.index_aligned;
 			m_vertex_stream_buffer->Unmap(size);
 		}
@@ -3875,7 +3880,8 @@ void GSDeviceOGL::RenderImGui()
 			const ImDrawCmd* pcmd = &cmd_list->CmdBuffer[cmd_i];
 			pxAssert(!pcmd->UserCallback);
 
-			const GSVector4 clip = GSVector4::load<false>(&pcmd->ClipRect);
+			const ImVec4 eye_clip = StereoscopyDrawing::EyeClip(pcmd->ClipRect, eye_offset);
+			const GSVector4 clip = GSVector4::load<false>(&eye_clip);
 			if ((clip.zwzw() <= clip.xyxy()).mask() != 0)
 				continue;
 

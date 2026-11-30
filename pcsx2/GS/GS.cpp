@@ -7,6 +7,7 @@
 #include "ImGui/ImGuiManager.h"
 #include "GS/GS.h"
 #include "GS/DisplayXR.h"
+#include "GS/MetaStereo.h"
 #include "GS/GSCacheFile.h"
 #include "GS/GSExtra.h"
 #include "GS/GSGL.h"
@@ -350,6 +351,8 @@ static bool OpenGSRenderer(GSRendererType renderer, u8* basemem)
 	// Must be done first, initialization routines in GSState use GSIsHardwareRenderer().
 	GSCurrentRenderer = renderer;
 	DisplayXR_SetHardwareRendering(renderer != GSRendererType::SW && renderer != GSRendererType::Null);
+	MetaStereo_SetRendering(GSConfig.StereoMode == GSStereoMode::Meta, renderer != GSRendererType::SW && renderer != GSRendererType::Null);
+	GSConfig.StereoMetaReady = MetaStereo_Ready();
 
 	// The software renderer's GetOutput() offsets the read itself; everything else reads the
 	// whole framebuffer and leaves the offset to the presenter. Set before any renderer is
@@ -617,7 +620,9 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 	GSConfig = config;
 	DisplayXR_SetSelected(GSConfig.StereoMode == GSStereoMode::DisplayXR);
 	DisplayXR_SetHardwareRendering(renderer != GSRendererType::SW && renderer != GSRendererType::Null);
-	if (DisplayXR_Selected())
+	MetaStereo_SetRendering(GSConfig.StereoMode == GSStereoMode::Meta, renderer != GSRendererType::SW && renderer != GSRendererType::Null);
+	GSConfig.StereoMetaReady = MetaStereo_Ready();
+	if (DisplayXR_Selected() || GSConfig.StereoMode == GSStereoMode::Meta)
 	{
 		GSConfig.LsfgEnabled = false;
 		GSConfig.Rotation = DisplayRotation::Rot0;
@@ -1239,8 +1244,10 @@ void GSUpdateConfig(const Pcsx2Config::GSOptions& requested_config)
 {
 	Pcsx2Config::GSOptions new_config(requested_config);
 	DisplayXR_SetSelected(new_config.StereoMode == GSStereoMode::DisplayXR);
+	MetaStereo_SetRendering(new_config.StereoMode == GSStereoMode::Meta, GSIsHardwareRenderer());
+	new_config.StereoMetaReady = MetaStereo_Ready();
 	new_config.StereoDisplayXRReady = GSIsHardwareRenderer() && DisplayXR_Available();
-	if (DisplayXR_Selected())
+	if (DisplayXR_Selected() || new_config.StereoMode == GSStereoMode::Meta)
 	{
 		new_config.LsfgEnabled = false;
 		new_config.Rotation = DisplayRotation::Rot0;

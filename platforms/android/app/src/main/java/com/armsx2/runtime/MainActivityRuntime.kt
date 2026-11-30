@@ -134,6 +134,7 @@ private const val COMBO_MIN_GAP_MS = 40L
 
 open class MainActivityRuntime : ComponentActivity() {
     private var displayXR: DisplayXRSupport? = null
+    private var metaStereo: MetaStereoSupport? = null
     private var lastUiNavCode = 0
     private var lastUiNavAt = 0L
     private var lastUiNavWasAxis = false
@@ -2396,6 +2397,7 @@ open class MainActivityRuntime : ComponentActivity() {
         // after reused-folder recovery had its chance. Capable handhelds start in
         // low-latency mode (queue 0); low-end devices retain the smoother queue 2.
         runCatching { com.armsx2.config.ConfigStore.seedFreshInstallDefaults(applicationContext) }
+        MetaStereoSupport.initializeDefault(applicationContext)
         // One-time: existing capable devices also get the Low Latency default (matches fresh installs).
         runCatching { com.armsx2.config.ConfigStore.migrateLowLatencyOff(applicationContext) }
         runCatching { com.armsx2.config.ConfigStore.migrateAffinityPerfCores(applicationContext) }
@@ -2746,6 +2748,7 @@ open class MainActivityRuntime : ComponentActivity() {
             }
         }
         prefs = applicationContext.getSharedPreferences("ARMSX2", MODE_PRIVATE)
+        MetaStereoSupport.detect(applicationContext)
         ControllerMappings.installRuntimeCacheInvalidation()
         com.armsx2.i18n.I18n.init(applicationContext)
         applyEmulationOrientation()
@@ -2865,7 +2868,10 @@ open class MainActivityRuntime : ComponentActivity() {
             customDriverId.value = g0.output.customDriverId.takeIf { it.isNotBlank() }
         }
         surface.value = EmulationSurface(this)
-        if (!NativeApp.hasNoNativeBinary) displayXR = DisplayXRSupport(this, surface.value!!, savedInstanceState)
+        if (!NativeApp.hasNoNativeBinary) {
+            displayXR = DisplayXRSupport(this, surface.value!!, savedInstanceState)
+            metaStereo = MetaStereoSupport(surface.value!!)
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -3209,6 +3215,7 @@ open class MainActivityRuntime : ComponentActivity() {
                     val gameActive =
                         eState.value == EmuState.RUNNING || eState.value == EmuState.PAUSED
                     surface.value?.setGameActive(gameActive)
+                    metaStereo?.setGameplay(gameActive)
                 }
                 androidx.compose.runtime.LaunchedEffect(eState.value, WindowImpl.frontendCovers, surface.value) {
                     displayXR?.setGameplay(eState.value == EmuState.RUNNING && !WindowImpl.frontendCovers)
@@ -6253,6 +6260,7 @@ open class MainActivityRuntime : ComponentActivity() {
     }
 
     override fun onPause() {
+        metaStereo?.setForeground(false)
         displayXR?.pause()
         if (nativeReady.value) NativeApp.closeStereoscopyOverlay()
         // Take the second-display panel down with the app. A Presentation is not torn down by the
@@ -6321,6 +6329,7 @@ open class MainActivityRuntime : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        metaStereo?.setForeground(true)
         displayXR?.resume()
         runCatching { com.armsx2.SecondScreen.setForeground(applicationContext, true) }
         // Woke from a real sleep (paired with the onPause sleep chime): play the wake chime + a brief
@@ -6370,6 +6379,8 @@ open class MainActivityRuntime : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        metaStereo?.close()
+        metaStereo = null
         displayXR?.close()
         displayXR = null
         getSystemService(android.hardware.input.InputManager::class.java)

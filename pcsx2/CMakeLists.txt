@@ -865,6 +865,10 @@ if(USE_OPENGL)
 	endif()
 endif()
 
+if(ANDROID AND NOT ENABLE_LIBRETRO)
+    list(APPEND pcsx2Sources GS/MetaStereo.cpp)
+endif()
+
 if(USE_VULKAN)
     if(ANDROID AND NOT ENABLE_LIBRETRO)
         list(APPEND pcsx2Sources GS/DisplayXR.cpp)

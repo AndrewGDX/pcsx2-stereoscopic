@@ -371,6 +371,7 @@ enum class GSStereoMode : u8
 	HalfTopAndBottom,
 	FullTopAndBottom,
 	DisplayXR = 5,
+	Meta = 6,
 	Count
 };
 
@@ -1186,8 +1187,11 @@ struct Pcsx2Config
 		GSStereoMode StereoMode = GSStereoMode::HalfSideBySide;
 		// Runtime snapshot, never serialized. Changed only with the back queue drained.
 		bool StereoDisplayXRReady = false;
+		bool StereoMetaReady = false;
 		GSStereoMode GetStereoRenderMode() const
 		{
+			if (StereoMode == GSStereoMode::Meta)
+				return StereoMetaReady ? GSStereoMode::FullSideBySide : GSStereoMode::Off;
 			return StereoMode == GSStereoMode::DisplayXR ?
 			           (StereoDisplayXRReady ? GSStereoMode::HalfSideBySide : GSStereoMode::Off) :
 			           StereoMode;

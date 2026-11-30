@@ -160,6 +160,30 @@ TEST(Stereoscopy, DisplayXRReadinessIsRuntimeOnly)
 }
 
 // A convergence-only change must upload a new VS buffer, even when separation is unchanged.
+TEST(Stereoscopy, MetaReadinessIsRuntimeOnlyAndUsesFullSbs)
+{
+	Pcsx2Config::GSOptions options;
+	options.StereoMode = GSStereoMode::Meta;
+	EXPECT_EQ(static_cast<unsigned>(GSStereoMode::DisplayXR), 5u);
+	EXPECT_EQ(options.GetStereoRenderMode(), GSStereoMode::Off);
+	options.StereoMetaReady = true;
+	EXPECT_EQ(options.GetStereoRenderMode(), GSStereoMode::FullSideBySide);
+	MemorySettingsInterface settings;
+	SettingsSaveWrapper save(settings);
+	options.LoadSave(save);
+	EXPECT_EQ(settings.GetStringValue("EmuCore/GS", "StereoMode"), "meta");
+	EXPECT_FALSE(settings.ContainsValue("EmuCore/GS", "StereoMetaReady"));
+	Pcsx2Config::GSOptions restored;
+	SettingsLoadWrapper load(settings);
+	restored.LoadSave(load);
+	EXPECT_EQ(restored.StereoMode, GSStereoMode::Meta);
+	EXPECT_FALSE(restored.StereoMetaReady);
+	EXPECT_EQ(restored.GetStereoRenderMode(), GSStereoMode::Off);
+	const auto rects = GSStereoPresentation::GetRects(options.GetStereoRenderMode(), 2560, 720, false, false, FitFourByThree);
+	ExpectRect(rects[0], 160, 0, 1120, 720);
+	ExpectRect(rects[1], 1440, 0, 2400, 720);
+}
+
 TEST(Stereoscopy, ConvergenceOnlyChangesInvalidateUniformCache)
 {
     GSHWDrawConfig::VSConstantBuffer cache;

@@ -49,3 +49,10 @@
 
 # DisplayXR invokes these UI-thread callbacks by name from native threads.
 -keep class com.armsx2.runtime.DisplayXRSupport { *; }
+
+# JNI/polling boundary and guarded OS calls must survive R8 without inlining
+# platform references into code loaded on ordinary Android devices.
+-keep class com.armsx2.runtime.MetaStereoSupport { *; }
+-keep class com.armsx2.runtime.MetaStereoSupport$Companion { *; }
+-keep class com.armsx2.runtime.MetaStereoApi { *; }
+-dontwarn metavr.**

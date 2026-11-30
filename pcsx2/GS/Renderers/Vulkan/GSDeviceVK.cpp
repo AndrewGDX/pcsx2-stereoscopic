@@ -63,6 +63,7 @@ namespace
 #include "Host.h"
 #include "ShaderCacheVersion.h"
 #include "ImGui/ImGuiManager.h"
+#include "ImGui/StereoscopyDrawing.h"
 
 #include "common/Console.h"
 #include "common/BitUtils.h"
@@ -7623,9 +7624,12 @@ void GSDeviceVK::RenderImGui()
 		py = phys_h * 0.5f - y;
 	};
 
-	for (int n = 0; n < draw_data->CmdLists.Size; n++)
+	const bool meta_stereo = GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady;
+	const int eye_count = meta_stereo ? 2 : 1;
+	for (int pass = 0; pass < draw_data->CmdLists.Size * eye_count; pass++)
 	{
-		const ImDrawList* cmd_list = draw_data->CmdLists[n];
+		const float eye_offset = static_cast<float>(pass / draw_data->CmdLists.Size) * draw_data->DisplaySize.x;
+		const ImDrawList* cmd_list = draw_data->CmdLists[pass % draw_data->CmdLists.Size];
 
 		u32 vertex_offset;
 		{
@@ -7639,8 +7643,8 @@ void GSDeviceVK::RenderImGui()
 			vertex_offset = m_vertex_stream_buffer.GetCurrentOffset() / sizeof(ImDrawVert);
 			if (!rotate)
 			{
-				std::memcpy(m_vertex_stream_buffer.GetCurrentHostPointer(),
-					cmd_list->VtxBuffer.Data, size);
+				StereoscopyDrawing::CopyEyeVertices(reinterpret_cast<ImDrawVert*>(m_vertex_stream_buffer.GetCurrentHostPointer()),
+					cmd_list->VtxBuffer.Data, cmd_list->VtxBuffer.Size, eye_offset);
 			}
 			else
 			{
@@ -7650,7 +7654,9 @@ void GSDeviceVK::RenderImGui()
 				for (int i = 0; i < cmd_list->VtxBuffer.Size; i++)
 				{
 					dst[i] = src[i];
-					rotate_pixel(src[i].pos.x, src[i].pos.y, dst[i].pos.x, dst[i].pos.y);
+					if (rotate)
+						rotate_pixel(src[i].pos.x, src[i].pos.y, dst[i].pos.x, dst[i].pos.y);
+					dst[i].pos.x += eye_offset;
 				}
 			}
 			m_vertex_stream_buffer.CommitMemory(size);
@@ -7664,7 +7670,8 @@ void GSDeviceVK::RenderImGui()
 			const ImDrawCmd* pcmd = &cmd_list->CmdBuffer[cmd_i];
 			pxAssert(!pcmd->UserCallback);
 
-			GSVector4 clip = GSVector4::load<false>(&pcmd->ClipRect);
+			const ImVec4 eye_clip = StereoscopyDrawing::EyeClip(pcmd->ClipRect, eye_offset);
+			GSVector4 clip = GSVector4::load<false>(&eye_clip);
 			if ((clip.zwzw() <= clip.xyxy()).mask() != 0)
 				continue;
 

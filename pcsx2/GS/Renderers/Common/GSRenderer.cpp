@@ -5,6 +5,7 @@
 #include "ImGui/ImGuiManager.h"
 #include "GS/Renderers/Common/GSRenderer.h"
 #include "GS/Renderers/Common/GSStereoPresentation.h"
+#include "GS/MetaStereo.h"
 #include "GS/Renderers/Common/GSFieldShiftPolicy.h"
 #include "GS/Renderers/Common/GSInterlaceModePolicy.h"
 #include "GS/Renderers/Common/GSPresentationPolicy.h"
@@ -817,7 +818,7 @@ static void PresentFrameRects(GSTexture* current, const GSVector4i& src_rect, co
 		g_gs_renderer->PresentFrameTexture(current, src_rect, src_uv, draw_rect);
 		return;
 	}
-	if (!s_sbs_vr || GSConfig.StereoMode == GSStereoMode::DisplayXR)
+	if (!s_sbs_vr || GSConfig.StereoMode == GSStereoMode::DisplayXR || GSConfig.StereoMode == GSStereoMode::Meta)
 	{
 		g_gs_device->PresentRect(current, src_uv, nullptr, draw_rect, shader, shader_time, filter);
 		return;
@@ -971,6 +972,12 @@ static std::string DescribeDeviceForLossReport()
 bool GSRenderer::BeginPresentFrame(bool frame_skip)
 {
 	Host::BeginPresentFrame();
+
+	if (!MetaStereo_CanPresent())
+	{
+		ImGuiManager::SkipFrame();
+		return false;
+	}
 
 	const GSDevice::PresentResult res = g_gs_device->BeginPresent(frame_skip);
 	if (res == GSDevice::PresentResult::FrameSkipped)

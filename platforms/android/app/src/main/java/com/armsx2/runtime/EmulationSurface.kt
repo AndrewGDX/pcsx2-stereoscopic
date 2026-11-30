@@ -20,6 +20,7 @@ class EmulationSurface(context: Context) :
     SurfaceView(context),
     SurfaceHolder.Callback,
     DisplayManager.DisplayListener {
+    internal var metaStereo: MetaStereoSupport? = null
     private var viewWidth = 0
     private var viewHeight = 0
 
@@ -72,6 +73,7 @@ class EmulationSurface(context: Context) :
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        metaStereo?.surfaceCreated()
         requestFocus()
     }
 
@@ -79,7 +81,8 @@ class EmulationSurface(context: Context) :
         reportActualDisplayRefreshRate()
         applyFrameRatePreference()
         pushDisplayCutoutInset(width, height)
-        NativeApp.onNativeSurfaceChanged(holder.surface, width, height)
+        if (metaStereo?.surfaceChanged() != true)
+            NativeApp.onNativeSurfaceChanged(holder.surface, width, height)
     }
 
     /**
@@ -112,6 +115,8 @@ class EmulationSurface(context: Context) :
         // thread was blocking. Nothing times out — that is the "sometimes it never unpauses" case.
         // The correct entry point existed and was fully implemented; it just had no caller.
         NativeApp.onNativeSurfaceDestroyed()
+        // Clear the native window before Meta queues any configuration work.
+        metaStereo?.surfaceDestroyed()
     }
 
     override fun onDisplayAdded(displayId: Int) = Unit
@@ -272,7 +277,7 @@ class EmulationSurface(context: Context) :
         // would not apply until you opened the menu.
         if (DisplayXRState.usable) {
             NativeApp.setOutputScaleState(0, minOf(viewWidth, viewHeight))
-            holder.setSizeFromLayout()
+            if (metaStereo?.setOutputSize(viewWidth, viewHeight, true) != true) holder.setSizeFromLayout()
             return
         }
         val effective = runCatching {
@@ -308,13 +313,13 @@ class EmulationSurface(context: Context) :
         // With no override and no downscale, let the surface track the layout (native panel size) —
         // the original behavior. Otherwise pin an explicit buffer size and let the compositor scale.
         if (override == null && scale == 1f) {
-            holder.setSizeFromLayout()
+            if (metaStereo?.setOutputSize(baseW, baseH, true) != true) holder.setSizeFromLayout()
             return
         }
-        holder.setFixedSize(
-            (baseW * scale).toInt().coerceAtLeast(1),
-            (baseH * scale).toInt().coerceAtLeast(1),
-        )
+        val outputWidth = (baseW * scale).toInt().coerceAtLeast(1)
+        val outputHeight = (baseH * scale).toInt().coerceAtLeast(1)
+        if (metaStereo?.setOutputSize(outputWidth, outputHeight, false) != true)
+            holder.setFixedSize(outputWidth, outputHeight)
     }
 
     /** Parse a "WIDTHxHEIGHT" override pref (e.g. "1920x1080") to a size, or null for "auto"/unset/bad. */

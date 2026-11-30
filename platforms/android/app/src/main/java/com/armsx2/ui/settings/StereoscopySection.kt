@@ -20,13 +20,19 @@ fun StereoscopySection(state: MutableState<Settings>) {
         Text("3D rendering requires a hardware renderer. Software rendering stays in 2D.")
         Text("Stereo Output", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
         val dxr = com.armsx2.runtime.DisplayXRState
-        val ordinaryModes = listOf("Off", "Half SBS (Side-by-Side)", "Full SBS (Side-by-Side)", "Half TAB (Top-and-Bottom)", "Full TAB (Top-and-Bottom)")
-        val modes = if (dxr.runtimeAvailable || stereo.stereoMode == "DisplayXR") listOf("DisplayXR") + ordinaryModes else ordinaryModes
-        SegmentedRow("Stereoscopic 3D Mode", modes.map { if (it == "DisplayXR" && !dxr.runtimeAvailable) "DisplayXR (unavailable)" else it },
+        val meta = com.armsx2.runtime.MetaStereoState
+        val modes = com.armsx2.runtime.MetaStereoPolicy.modeChoices(meta.detected, dxr.runtimeAvailable, stereo.stereoMode)
+        SegmentedRow("Stereoscopic 3D Mode", modes.map { when {
+            it == "DisplayXR" && !dxr.runtimeAvailable -> "DisplayXR (unavailable)"
+            it == "meta" && !meta.supported -> "meta (unavailable)"
+            else -> it
+        } },
             modes.indexOf(stereo.stereoMode).coerceAtLeast(0), field = "stereoMode") {
             update(stereo.copy(stereoMode = modes[it]))
+            com.armsx2.runtime.MetaStereoSupport.refreshCurrent()
             if (modes[it] == "DisplayXR") com.armsx2.runtime.DisplayXRSupport.retryCurrent()
         }
+        if (stereo.stereoMode == "meta") Text(meta.reason)
         if (dxr.status != 0 || stereo.stereoMode == "DisplayXR") {
             Text(dxr.reason.ifBlank { "DisplayXR requires a compatible Android Vulkan device and a separately installed runtime." })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
