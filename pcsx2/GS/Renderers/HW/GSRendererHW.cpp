@@ -10395,6 +10395,11 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 			if ((GSConfig.StereoDebugAction == GSStereoDebugAction::UI) && disable_stereo_pass)
 				ui_detect = true;
 
+			// stereo_depth.w lets explicit UI offsets exceed the scene-depth cap. (AI-assisted)
+			// Set this before sky/close-depth fixes, which retain scene clamping. (AI-assisted)
+			// Layered HUDs across games still need proper testing. (AI-assisted)
+			m_conf.cb_vs.stereo_depth.w = ui_detect ? 1.0f : 0.0f;
+
 			if (GSConfig.StereoSkyFix && !ui_detect && m_vt.m_max.p.z > 882000
 				&& (m_conf.ps.fog && constant_color && (m_conf.ps.blend_b != 0 || m_conf.ps.blend_d != 0) || fullscreen_draw_area)
 				|| GSConfig.StereoCloseDepthFix && !ui_detect && m_vt.m_max.p.z < 2.0f)
