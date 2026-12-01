@@ -180,8 +180,26 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 	connect(m_stereo.stereoDebugAction, &QComboBox::currentIndexChanged, this, &GraphicsSettingsWidget::onStereoscopicModeChanged);
 	SettingWidgetBinder::BindWidgetToFloatSetting(sif, m_stereo.stereoSeparation, "EmuCore/GS", "StereoSeparation", 20.0f);
 	SettingWidgetBinder::BindWidgetToFloatSetting(sif, m_stereo.stereoConvergence, "EmuCore/GS", "StereoConvergence", 20.0f);
-	SettingWidgetBinder::BindWidgetToStringSetting(sif, m_stereo.stereoConvergenceCycleValues,
-		"EmuCore/GS", "StereoConvergenceCycleValues", "10, 20, 30, 60, 120");
+	if (sif)
+	{
+		// The generic QLineEdit binder disables per-game strings. Empty text restores inheritance. (AI-assisted)
+		const std::string global_values = Host::GetBaseStringSettingValue("EmuCore/GS", "StereoConvergenceCycleValues", "10, 20, 30, 60, 120");
+		// Native placeholder display needs proper testing on Windows and Linux. (AI-assisted)
+		m_stereo.stereoConvergenceCycleValues->setPlaceholderText(tr("Use Global Setting [%1]").arg(QString::fromStdString(global_values)));
+		m_stereo.stereoConvergenceCycleValues->setText(QString::fromStdString(sif->GetStringValue("EmuCore/GS", "StereoConvergenceCycleValues")));
+		connect(m_stereo.stereoConvergenceCycleValues, &QLineEdit::textChanged, this, [this](const QString& text) {
+			const QByteArray value = text.toUtf8();
+			dialog()->setStringSettingValue("EmuCore/GS", "StereoConvergenceCycleValues",
+				text.isEmpty() ? std::nullopt : std::make_optional(value.constData()));
+		});
+	}
+	else
+	{
+		SettingWidgetBinder::BindWidgetToStringSetting(sif, m_stereo.stereoConvergenceCycleValues,
+			"EmuCore/GS", "StereoConvergenceCycleValues", "10, 20, 30, 60, 120");
+	}
+	dialog()->registerWidgetHelp(m_stereo.stereoConvergenceCycleValues, tr("Convergence Cycle"), tr("10, 20, 30, 60, 120"),
+		tr("Comma-separated convergence values from 0 to 1000. Invalid entries and duplicates are skipped. Clear the per-game field to use the global setting."));
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_stereo.stereoProjectionDepth, "EmuCore/GS", "StereoProjectionDepth", false);
 	dialog()->registerWidgetHelp(m_stereo.stereoProjectionDepth, tr("Projection-aware stereo depth"), tr("Unchecked"),
 		tr("Automatically correct stereo depth for backgrounds and weapons rendered with a different projection. Learns from recent frames and preserves the game's depth tests. Experimental: may misidentify passes in some games. Enable per game as needed."));
