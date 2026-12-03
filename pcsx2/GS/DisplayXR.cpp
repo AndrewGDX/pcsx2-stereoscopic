@@ -24,6 +24,9 @@
 #include "Host.h"
 #include "common/Console.h"
 #include <algorithm>
+#include <array>
+#include <deque>
+#include <utility>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -361,6 +364,7 @@ namespace
 		XrInstance instance = XR_NULL_HANDLE;
 		XrSystemId system = XR_NULL_SYSTEM_ID;
 		XrSession session = XR_NULL_HANDLE;
+		bool presentFeedback = false; // v21: the runtime uses reported present times
 
 		template <typename T>
 		bool Load(const char* name, T& fn, XrInstance inst)
@@ -416,6 +420,7 @@ namespace
 				Console.Error("DisplayXR: The runtime lacks an extension, or a new enough version of one");
 				return false;
 			}
+			presentFeedback = has(XR_DXR_WEAVE_EXTENSION_NAME, 21);
 			const char* names[] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME,
 				XR_DXR_WEAVE_EXTENSION_NAME, XR_DXR_DISPLAY_INFO_EXTENSION_NAME};
 			XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
@@ -807,6 +812,67 @@ namespace
 		unsigned diagnostic_frames = 0, diagnostic_overlay_copies = 0, diagnostic_overlay_reuses = 0;
 		double diagnostic_weave_ms = 0, diagnostic_submit_ms = 0;
 
+		// Present feedback (XR_DXR_weave v21). Each woven frame's swapchain present carries a
+		// VK_GOOGLE_display_timing presentID; the platform's actualPresentTime for it (CLOCK_MONOTONIC
+		// on Android) goes back to the runtime with that frame's fenceValue on a later submit. Raw
+		// timestamps only: the runtime owns the prediction. Frames without a reported time are skipped.
+		bool presentFeedback = false;
+		bool wovenPending = false;
+		uint64_t wovenFence = 0;
+		uint32_t presentId = 0;
+		struct PresentTag
+		{
+			uint32_t id = 0;
+			uint64_t fence = 0;
+		};
+		std::array<PresentTag, 64> presentTags{};
+		std::deque<XrWeavePresentFeedbackEntryDXR> presentTimes;
+		PFN_vkGetPastPresentationTimingGOOGLE pastTiming = nullptr;
+		unsigned diagnostic_feedback = 0;
+
+		uint32_t PresentId()
+		{
+			if (!std::exchange(wovenPending, false))
+				return 0;
+			if (++presentId == 0)
+				presentId = 1;
+			presentTags[presentId % presentTags.size()] = {presentId, wovenFence};
+			return presentId;
+		}
+		void CollectPresentTimes(VkSwapchainKHR swapchain)
+		{
+			if (!presentFeedback)
+				return;
+			if (!pastTiming)
+				pastTiming = (PFN_vkGetPastPresentationTimingGOOGLE)vkGetDeviceProcAddr(vk->GetDevice(), "vkGetPastPresentationTimingGOOGLE");
+			if (!pastTiming)
+			{
+				presentFeedback = false;
+				return;
+			}
+			VkPastPresentationTimingGOOGLE timings[16];
+			uint32_t count = static_cast<uint32_t>(std::size(timings));
+			const VkResult res = pastTiming(vk->GetDevice(), swapchain, &count, timings);
+			if (res != VK_SUCCESS && res != VK_INCOMPLETE)
+				return;
+			const bool trace = DebugProperty("debug.armsx2.dxr.pftrace");
+			for (uint32_t i = 0; i < count; i++)
+			{
+				const auto& t = timings[i];
+				auto& tag = presentTags[t.presentID % presentTags.size()];
+				if (tag.id != t.presentID || t.presentID == 0 || t.actualPresentTime == 0)
+					continue;
+				presentTimes.push_back({tag.fence, static_cast<int64_t>(t.actualPresentTime)});
+				if (trace)
+					Console.WriteLn("DisplayXR: pftrace id=%u fence=%llu actual_ns=%llu earliest_ns=%llu margin_ns=%llu",
+						t.presentID, (unsigned long long)tag.fence, (unsigned long long)t.actualPresentTime,
+						(unsigned long long)t.earliestPresentTime, (unsigned long long)t.presentMargin);
+				tag.id = 0;
+			}
+			while (presentTimes.size() > 16)
+				presentTimes.pop_front();
+		}
+
 		bool WaitSlot(unsigned frame)
 		{
 			auto& slot = slots[frame];
@@ -853,6 +919,9 @@ namespace
 			input.reset();
 			overlay.reset();
 			output.reset();
+			presentFeedback = wovenPending = false;
+			presentTimes.clear();
+			presentTags.fill({});
 		}
 		bool InitSlot(Slot& slot, int width, int height, bool reset_pool = true)
 		{
@@ -973,6 +1042,9 @@ namespace
 			}
 			sessionGeneration = version;
 			xr = std::move(next);
+			presentFeedback = xr->presentFeedback && vk->GetOptionalExtensions().vk_google_display_timing;
+			Console.WriteLn("DisplayXR: present feedback (v21) %s", presentFeedback ? "on, VK_GOOGLE_display_timing" :
+				xr->presentFeedback ? "off: no VK_GOOGLE_display_timing" : "off: runtime older than weave v21");
 			return true;
 		}
 		bool Present(int index, std::shared_ptr<Capture> capture, Geometry geo, VkImage backbuffer, VkSemaphore complete, bool allowWeave, bool& woven)
@@ -981,6 +1053,7 @@ namespace
 			const bool diagnostics = DebugProperty("debug.armsx2.stereo.stats");
 			const auto submit_start = diagnostics ? Clock::now() : Clock::time_point{};
 			woven = false;
+			wovenPending = false;
 			const int w = vk->GetWindowWidth(), h = vk->GetWindowHeight();
 			if (geo.width != w || geo.height != h || w <= 0 || h <= 0)
 			{
@@ -1086,6 +1159,17 @@ namespace
 			release.releaseFenceFd = -1;
 			XrWeaveOutputDXR out{XR_TYPE_WEAVE_OUTPUT_DXR};
 			out.next = &release;
+			XrWeaveSubmitPresentFeedbackDXR feedback{XR_TYPE_WEAVE_SUBMIT_PRESENT_FEEDBACK_DXR};
+			while (feedback.entryCount < XR_WEAVE_PRESENT_FEEDBACK_MAX_ENTRIES_DXR && !presentTimes.empty())
+			{
+				feedback.entries[feedback.entryCount++] = presentTimes.front();
+				presentTimes.pop_front();
+			}
+			if (feedback.entryCount)
+			{
+				feedback.next = submission.info.next;
+				submission.info.next = &feedback;
+			}
 			const auto weave_start = diagnostics ? Clock::now() : Clock::time_point{};
 			{
 				std::lock_guard<std::mutex> lock(xrMutex);
@@ -1161,6 +1245,8 @@ namespace
 			}
 			else if (ok)
 			{
+				wovenFence = out.fenceValue;
+				wovenPending = presentFeedback;
 				slot.output = output;
 				Barrier(slot.cmd[1], output->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_FOREIGN_EXT, family);
 				Blit(slot.cmd[1], output->image, w, h, backbuffer, w, h);
@@ -1197,19 +1283,20 @@ namespace
 				diagnostic_submit_ms += std::chrono::duration<double, std::milli>(Clock::now() - submit_start).count();
 				diagnostic_overlay_copies += copyOverlay;
 				diagnostic_overlay_reuses += overlayUnchanged;
+				diagnostic_feedback += feedback.entryCount;
 				if (++diagnostic_frames == 60)
 				{
 					Console.WriteLn("DisplayXR: atlas=%dx%d half-SBS origin=%d,%d display=%d overlay_copies=%u "
-						"overlay_reuses=%u submit_cpu_ms/frame=%.3f weave_cpu_ms/frame=%.3f",
+						"overlay_reuses=%u submit_cpu_ms/frame=%.3f weave_cpu_ms/frame=%.3f present_feedback=%u",
 						w, h, geo.x, geo.y, geo.display, diagnostic_overlay_copies, diagnostic_overlay_reuses,
-						diagnostic_submit_ms / diagnostic_frames, diagnostic_weave_ms / diagnostic_frames);
-					diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = 0;
+						diagnostic_submit_ms / diagnostic_frames, diagnostic_weave_ms / diagnostic_frames, diagnostic_feedback);
+					diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = diagnostic_feedback = 0;
 					diagnostic_submit_ms = diagnostic_weave_ms = 0;
 				}
 			}
 			else
 			{
-				diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = 0;
+				diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = diagnostic_feedback = 0;
 				diagnostic_submit_ms = diagnostic_weave_ms = 0;
 			}
 			woven = ok;
@@ -1345,6 +1432,17 @@ bool DisplayXR_Present(GSDeviceVK* vk, unsigned frame, GSTextureVK* backbuffer, 
 		SetStatus(DisplayXRStatus::Failed, "DisplayXR output failed. Check runtime setup, permissions and native resolution.");
 	}
 	return submitted;
+}
+uint32_t DisplayXR_PresentId(GSDeviceVK* vk)
+{
+	const auto found = renderers.find(vk);
+	return found != renderers.end() ? found->second->PresentId() : 0;
+}
+void DisplayXR_CollectPresentTimes(GSDeviceVK* vk, void* swapchain)
+{
+	const auto found = renderers.find(vk);
+	if (found != renderers.end())
+		found->second->CollectPresentTimes((VkSwapchainKHR)swapchain);
 }
 void DisplayXR_Stop(GSDeviceVK* vk)
 {

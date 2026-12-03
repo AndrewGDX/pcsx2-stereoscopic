@@ -96,6 +96,9 @@ public:
 		/// remote play's frames go to the video encoder as shared buffers (GSRemotePlay.h).
 		bool vk_android_external_memory_ahb : 1;
 		bool vk_khr_timeline_semaphore : 1;
+		/// VK_GOOGLE_display_timing: when each DisplayXR-woven frame was presented, reported back to
+		/// the runtime (XR_DXR_weave v21 present feedback). Requested only for DisplayXR on Android.
+		bool vk_google_display_timing : 1;
 		/// VK_EXT_descriptor_indexing with non-uniform sampled-image indexing, runtime arrays and partially bound
 		/// bindings: the run program (GSRunEmitterVK) samples each merged row's own texture from one array. Requested
 		/// wherever the driver has all three features.
