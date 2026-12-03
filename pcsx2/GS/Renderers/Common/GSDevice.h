@@ -1940,7 +1940,12 @@ protected:
 	/// Perform texture operations for ImGui
 	void UpdateImGuiTextures();
 
+	/// Counts ImGui texture creations and updates, so a frame's UI can be compared with the last.
+	u64 GetImGuiTextureUploads() const { return m_imgui_texture_uploads; }
+
 protected:
+	u64 m_imgui_texture_uploads = 0;
+
 	// Entry point to the renderer-specific StretchRect code.
 	virtual void DoStretchRect(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
 		ShaderConvertSelector shader, Filter filter) = 0;

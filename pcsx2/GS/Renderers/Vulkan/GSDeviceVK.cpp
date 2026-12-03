@@ -12,6 +12,7 @@
 #include "GS/Renderers/HW/GSDrawRow.h"
 #include "GS/Renderers/Vulkan/GSLsfg.h"
 #include "GS/DisplayXR.h"
+#include "GS/GSXXH.h"
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKCalibratedTimestamps.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
@@ -660,6 +661,7 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list)
 				 VK_KHR_MAINTENANCE1_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME})
 			SupportsExtension(name, false);
 		m_optional_extensions.vk_khr_timeline_semaphore = SupportsExtension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, false);
+		m_optional_extensions.vk_google_display_timing = SupportsExtension(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, false);
 	}
 #endif
 	// LSFG frame generation only. PCSX2 targets Vulkan 1.1, where neither is core — the memory
@@ -2295,7 +2297,12 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 			return;
 		}
 
-		const VkPresentInfoKHR present_info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1,
+		// DisplayXR present feedback: tag the woven frame's present so its real present time can be
+		// read back (VK_GOOGLE_display_timing) and reported to the runtime. 0 = untagged.
+		VkPresentTimeGOOGLE present_time = {m_dxr_capturing ? DisplayXR_PresentId(this) : 0u, 0};
+		const VkPresentTimesInfoGOOGLE present_times = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, nullptr, 1, &present_time};
+		const bool timed = present_time.presentID != 0;
+		const VkPresentInfoKHR present_info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, timed ? &present_times : nullptr, 1,
 			present_swap_chain->GetRenderingFinishedSemaphorePtr(), 1, present_swap_chain->GetSwapChainPtr(),
 			present_swap_chain->GetCurrentImageIndexPtr(), nullptr};
 
@@ -2321,6 +2328,9 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 
 			return;
 		}
+
+		if (timed)
+			DisplayXR_CollectPresentTimes(this, (void*)present_swap_chain->GetSwapChain());
 
 		// The surface turned (device rotated, window moved to a display mounted the other way):
 		// rebuild with the new pre-rotation next frame. Other SUBOPTIMALs keep the swap chain.
@@ -3922,6 +3932,30 @@ GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 	return PresentResult::OK;
 }
 
+// Identifies a frame's ImGui output: geometry, draw state, textures and their uploads.
+static u64 HashImGuiDrawData(const ImDrawData* draw_data, u64 texture_uploads)
+{
+	XXH3_state_t state;
+	XXH3_64bits_reset(&state);
+	XXH3_64bits_update(&state, &texture_uploads, sizeof(texture_uploads));
+	XXH3_64bits_update(&state, &draw_data->DisplaySize, sizeof(draw_data->DisplaySize));
+	for (const ImDrawList* list : draw_data->CmdLists)
+	{
+		XXH3_64bits_update(&state, list->VtxBuffer.Data, sizeof(ImDrawVert) * static_cast<size_t>(list->VtxBuffer.Size));
+		XXH3_64bits_update(&state, list->IdxBuffer.Data, sizeof(ImDrawIdx) * static_cast<size_t>(list->IdxBuffer.Size));
+		for (const ImDrawCmd& cmd : list->CmdBuffer)
+		{
+			const ImTextureID texture = cmd.GetTexID();
+			XXH3_64bits_update(&state, &cmd.ClipRect, sizeof(cmd.ClipRect));
+			XXH3_64bits_update(&state, &texture, sizeof(texture));
+			XXH3_64bits_update(&state, &cmd.ElemCount, sizeof(cmd.ElemCount));
+			XXH3_64bits_update(&state, &cmd.IdxOffset, sizeof(cmd.IdxOffset));
+			XXH3_64bits_update(&state, &cmd.VtxOffset, sizeof(cmd.VtxOffset));
+		}
+	}
+	return XXH3_64bits_digest(&state);
+}
+
 void GSDeviceVK::EndPresent()
 {
 	m_dxr_scene = false;
@@ -3941,6 +3975,14 @@ void GSDeviceVK::EndPresent()
 		vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &rp, VK_SUBPASS_CONTENTS_INLINE);
 	}
 	RenderImGui();
+	if (m_dxr_capturing)
+	{
+		// The runtime only needs the UI layer when there is UI, and only needs it
+		// again when it changes. Describe this frame's UI by what was drawn.
+		const ImDrawData* draw_data = ImGui::GetDrawData();
+		const bool drawn = draw_data && draw_data->TotalVtxCount > 0;
+		DisplayXR_SetOverlay(this, m_dxr_frame, drawn, drawn ? HashImGuiDrawData(draw_data, GetImGuiTextureUploads()) : 0);
+	}
 
 	VkCommandBuffer cmdbuffer = GetCurrentCommandBuffer();
 	vkCmdEndRenderPass(cmdbuffer);

@@ -42,9 +42,11 @@ rotation are temporarily bypassed. LSFG is bypassed whenever DisplayXR is select
 settings are retained and take effect again after leaving the mode.
 
 Native ImGui/OSD and the live stereo settings overlay are submitted once as a full-window
-mono overlay. Compose touch controls and bezel artwork remain Android layers above the game;
-they are not captured into the runtime overlay. Their appearance on the physical panel is
-part of the tester checklist below.
+mono overlay. A frame whose UI pass draws nothing submits no overlay. A frame whose UI is
+identical to the previous accepted submit skips the overlay copy and tells the runtime the
+overlay is unchanged, so it can reuse its filtered copy. Compose touch controls and bezel
+artwork remain Android layers above the game; they are not captured into the runtime
+overlay. Their appearance on the physical panel is part of the tester checklist below.
 
 Failures preserve the saved mode, show a reason and fall back to mono. Resume, runtime
 package changes and explicit retry recheck compatibility. Device/driver loss uses ARMSX2's
@@ -169,9 +171,9 @@ evaluating actual game depth or performance.
 `stereo.stats` logs a summary approximately every 60 fields: effective
 mode, scale, separation/convergence, stereo draws and depth-suppression reasons,
 logical state-cache hits, GS draw CPU time, and existing averaged device counters.
-DisplayXR additionally reports atlas/window geometry and CPU submission/weave
-time. These are CPU timings, not GPU execution time or a physical-panel latency
-measurement. On a host build the equivalent setting is `ARMSX2_STEREO_STATS=1`.
+DisplayXR additionally reports atlas/window geometry, how many frames copied or
+reused the UI overlay, and CPU submission/weave time. These are CPU timings, not GPU
+execution time or a physical-panel latency measurement. On a host build the equivalent setting is `ARMSX2_STEREO_STATS=1`.
 All diagnostic switches default off; set each Android property back to `0` to
 disable it. Diagnostics do not modify saved settings.
 

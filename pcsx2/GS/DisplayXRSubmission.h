@@ -15,9 +15,15 @@ struct DisplayXRSubmission
 	XrRect2Di window{};
 	XrWeaveSubmitRectsDXR rects{XR_TYPE_WEAVE_SUBMIT_RECTS_DXR};
 	XrWeaveSubmitInfoDXR info{XR_TYPE_WEAVE_SUBMIT_INFO_DXR};
+	XrWeaveSubmitOverlayUnchangedDXR unchanged{XR_TYPE_WEAVE_SUBMIT_OVERLAY_UNCHANGED_DXR};
 
-	DisplayXRSubmission(int width, int height, int x, int y, int display, void* atlas, void* overlay, int acquire_fd)
+	DisplayXRSubmission(int width, int height, int x, int y, int display, void* atlas, void* overlay, int acquire_fd,
+		bool overlay_unchanged = false)
 	{
+		// Lets the runtime reuse its filtered copy of a static overlay.
+		unchanged.overlayUnchanged = XR_TRUE;
+		if (overlay && overlay_unchanged)
+			handles.next = &unchanged;
 		geometry.windowOriginOnScreen = {x, y};
 		geometry.clientSize = {width, height};
 		geometry.displayId = display;

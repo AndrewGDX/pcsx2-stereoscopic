@@ -91,3 +91,25 @@ TEST(DisplayXR, StaleOrRemovedRuntimeProbeCannotReviveAvailability)
 	EXPECT_FALSE(DisplayXRPolicy::CanApplyProbe(7, 7, true, true, false)); // runtime removed on known panel
 	EXPECT_FALSE(DisplayXRPolicy::CanApplyProbe(7, 7, true, false, true));
 }
+
+TEST(DisplayXR, OverlayIsReusedOnlyAfterAnAcceptedSubmitOfTheSameUi)
+{
+	DisplayXRPolicy::OverlayReuse reuse;
+	EXPECT_FALSE(reuse.Unchanged(7)); // Nothing submitted yet.
+	reuse.Submitted(true, true, 7);
+	EXPECT_TRUE(reuse.Unchanged(7));
+	EXPECT_FALSE(reuse.Unchanged(8)); // Different UI: copy it.
+	reuse.Submitted(true, true, 8);
+	EXPECT_TRUE(reuse.Unchanged(8));
+	// A refused submit leaves the runtime without a known copy.
+	reuse.Submitted(false, true, 8);
+	EXPECT_FALSE(reuse.Unchanged(8));
+	reuse.Submitted(true, true, 8);
+	// A frame without UI chains no overlay; the next UI frame is copied again.
+	reuse.Submitted(true, false, 8);
+	EXPECT_FALSE(reuse.Unchanged(8));
+	// A new buffer or session never holds the old pixels.
+	reuse.Submitted(true, true, 8);
+	reuse.Reset();
+	EXPECT_FALSE(reuse.Unchanged(8));
+}
