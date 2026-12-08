@@ -32,6 +32,10 @@
 #include <mutex>
 #include <memory>
 #include <map>
+#include <optional>
+#include <thread>
+#include <condition_variable>
+#include <pthread.h>
 #include <jni.h>
 
 namespace
@@ -337,6 +341,12 @@ namespace
 	{
 		char value[PROP_VALUE_MAX]{};
 		return __system_property_get(name, value) > 0 && value[0] == '1';
+	}
+	// For switches that default to on: only an explicit 0 turns them off.
+	bool DebugPropertyOff(const char* name)
+	{
+		char value[PROP_VALUE_MAX]{};
+		return __system_property_get(name, value) > 0 && value[0] == '0';
 	}
 
 	bool Succeeded(XrResult result, const char* what)
@@ -811,6 +821,195 @@ namespace
 		bool inputsPending = false;
 		unsigned diagnostic_frames = 0, diagnostic_overlay_copies = 0, diagnostic_overlay_reuses = 0;
 		double diagnostic_weave_ms = 0, diagnostic_submit_ms = 0;
+		unsigned diagnostic_busy_waits = 0, diagnostic_unwoven = 0;
+		double diagnostic_wait_ms = 0;
+
+		// Pipelined weave (debug.armsx2.dxr.async, on unless set to 0; read when a session starts).
+		// The GS thread records the copy of frame N into the shared input and hands the submit to a
+		// worker thread, which makes the synchronous xrWeaveBindWindow2DXR/xrWeaveSubmitDXR calls and
+		// imports a new woven output when there is one. The GS thread then presents the woven output
+		// of frame N-1 in the same command buffer, so it only blocks on the cross-process call when
+		// the weave of the previous frame is still running a whole frame later. Every queue submit
+		// stays on the GS thread. One frame of added latency.
+		struct WeaveJob
+		{
+			int width = 0, height = 0;
+			Geometry geo;
+			std::shared_ptr<SharedImage> input, overlay; // Alive until the weave returns.
+			bool chainOverlay = false, overlayUnchanged = false, overlayKnown = false;
+			uint64_t overlayHash = 0;
+			int acquireFd = -1;
+			XrWeaveSubmitPresentFeedbackDXR feedback{XR_TYPE_WEAVE_SUBMIT_PRESENT_FEEDBACK_DXR};
+		};
+		struct WeaveResult
+		{
+			bool ok = false;
+			int width = 0, height = 0;         // The job's window size.
+			uint32_t outWidth = 0, outHeight = 0; // What the DisplayXR runtime reported.
+			uint64_t fenceValue = 0;
+			int releaseFd = -1;                // Caller-owned. Waited before the shared input is written again.
+			std::shared_ptr<SharedImage> output;
+			bool chained = false;
+			uint64_t overlayHash = 0;
+			unsigned feedback = 0;
+			double weaveMs = 0;
+		};
+		bool async = false;
+		std::thread worker;
+		std::mutex workerMutex;
+		std::condition_variable workerWake;
+		std::optional<WeaveJob> job;       // Guarded by workerMutex.
+		std::optional<WeaveResult> result; // Guarded by workerMutex.
+		bool workerQuit = false;           // Guarded by workerMutex.
+		bool inFlight = false;             // GS thread: a job was handed and its result not collected yet.
+		std::shared_ptr<SharedImage> workerOutput; // Worker thread only while a job is in flight.
+
+		WeaveResult Weave(WeaveJob& j, bool diagnostics)
+		{
+			using Clock = std::chrono::steady_clock;
+			const auto start = diagnostics ? Clock::now() : Clock::time_point{};
+			WeaveResult r;
+			r.width = j.width;
+			r.height = j.height;
+			r.chained = j.chainOverlay && j.overlayKnown;
+			r.overlayHash = j.overlayHash;
+			r.feedback = j.feedback.entryCount;
+			DisplayXRSubmission submission(j.width, j.height, j.geo.x, j.geo.y, j.geo.display, j.input->buffer,
+				j.chainOverlay ? j.overlay->buffer : nullptr, j.acquireFd, j.overlayUnchanged);
+			XrWeaveOutputSyncDXR release{XR_TYPE_WEAVE_OUTPUT_SYNC_DXR};
+			release.releaseFenceFd = -1;
+			XrWeaveOutputDXR out{XR_TYPE_WEAVE_OUTPUT_DXR};
+			out.next = &release;
+			if (j.feedback.entryCount)
+			{
+				j.feedback.next = submission.info.next;
+				submission.info.next = &j.feedback;
+			}
+			bool ok;
+			{
+				std::lock_guard<std::mutex> lock(xrMutex);
+				ok = xr && windowBinding.Update(j.geo, [&] {
+					return Succeeded(xr->bind(xr->session, &submission.bind), "xrWeaveBindWindow2DXR");
+				}) &&
+				     Succeeded(xr->weave(xr->session, &submission.info, &out), "xrWeaveSubmitDXR");
+			}
+			if (ok)
+			{
+				j.acquireFd = -1; // The service owns it after a successful submit.
+				if (out.weavedTexture)
+				{
+					auto next = std::make_shared<SharedImage>(vk);
+					ok = next->Import((AHardwareBuffer*)out.weavedTexture);
+					next->layout = VK_IMAGE_LAYOUT_GENERAL;
+					if (ok)
+					{
+						const bool changed = !workerOutput || workerOutput->width != next->width || workerOutput->height != next->height;
+						workerOutput = std::move(next);
+						if (changed)
+							Console.WriteLn("DisplayXR: Woven output %dx%d", workerOutput->width, workerOutput->height);
+					}
+					else
+					{
+						Console.Error("DisplayXR: Couldn't import the woven output");
+					}
+				}
+				if (ok && (!workerOutput || !DisplayXRPolicy::OutputMatches(j.width, j.height, out.width, out.height,
+												workerOutput->width, workerOutput->height)))
+				{
+					Console.Error("DisplayXR: Woven output is %dx%d, the window %dx%d", (int)out.width, (int)out.height, j.width, j.height);
+					ok = false;
+				}
+			}
+			if (j.acquireFd >= 0)
+				close(j.acquireFd);
+			j.acquireFd = -1;
+			r.ok = ok;
+			r.outWidth = out.width;
+			r.outHeight = out.height;
+			r.fenceValue = out.fenceValue;
+			r.releaseFd = release.releaseFenceFd;
+			r.output = workerOutput;
+			if (diagnostics)
+				r.weaveMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+			return r;
+		}
+		void WorkerMain()
+		{
+			Env e; // The OpenXR loader caches this thread's JNIEnv; stay attached until the thread exits.
+			pthread_setname_np(pthread_self(), "DXR-weave"); // After attaching, which renames the thread.
+			std::unique_lock<std::mutex> lock(workerMutex);
+			for (;;)
+			{
+				workerWake.wait(lock, [&] { return workerQuit || job.has_value(); });
+				if (!job)
+					return; // A pending job is always finished first, so its acquire fd is never leaked.
+				WeaveJob j = std::move(*job);
+				job.reset();
+				lock.unlock();
+				WeaveResult r = Weave(j, DebugProperty("debug.armsx2.stereo.stats"));
+				j = WeaveJob{}; // Drop the input references before reporting.
+				lock.lock();
+				result = std::move(r);
+				workerWake.notify_all();
+			}
+		}
+		// GS thread. Blocks until the weave in flight returns.
+		std::optional<WeaveResult> Collect(double* waited_ms, bool* waited)
+		{
+			*waited = false;
+			if (!inFlight)
+				return std::nullopt;
+			using Clock = std::chrono::steady_clock;
+			std::unique_lock<std::mutex> lock(workerMutex);
+			if (!result)
+			{
+				*waited = true;
+				const auto start = Clock::now();
+				workerWake.wait(lock, [&] { return result.has_value(); });
+				*waited_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+			}
+			std::optional<WeaveResult> r = std::move(result);
+			result.reset();
+			inFlight = false;
+			return r;
+		}
+		void Hand(WeaveJob&& next)
+		{
+			{
+				std::lock_guard<std::mutex> lock(workerMutex);
+				job = std::move(next);
+				workerQuit = false;
+			}
+			inFlight = true;
+			if (!worker.joinable())
+				worker = std::thread(&Renderer::WorkerMain, this);
+			workerWake.notify_all();
+		}
+		// Lets the weave in flight return, then waits until the DisplayXR runtime is done with the
+		// shared input and overlay, before anything they reference is released.
+		void StopWorker()
+		{
+			if (worker.joinable())
+			{
+				{
+					std::lock_guard<std::mutex> lock(workerMutex);
+					workerQuit = true;
+				}
+				workerWake.notify_all();
+				worker.join();
+			}
+			if (result && result->releaseFd >= 0)
+			{
+				pollfd fence{result->releaseFd, POLLIN, 0};
+				poll(&fence, 1, 1000);
+				close(result->releaseFd);
+			}
+			result.reset();
+			job.reset();
+			workerQuit = false;
+			inFlight = false;
+			workerOutput.reset();
+		}
 
 		// Present feedback (XR_DXR_weave v21). Each woven frame's swapchain present carries a
 		// VK_GOOGLE_display_timing presentID; the platform's actualPresentTime for it (CLOCK_MONOTONIC
@@ -885,6 +1084,7 @@ namespace
 		}
 		void Stop()
 		{
+			StopWorker();
 			for (auto& slot : slots)
 			{
 				if (slot.submitted)
@@ -1043,6 +1243,8 @@ namespace
 			sessionGeneration = version;
 			xr = std::move(next);
 			presentFeedback = xr->presentFeedback && vk->GetOptionalExtensions().vk_google_display_timing;
+			async = !DebugPropertyOff("debug.armsx2.dxr.async");
+			Console.WriteLn("DisplayXR: weave %s", async ? "pipelined on a worker thread" : "synchronous on the GS thread");
 			Console.WriteLn("DisplayXR: present feedback (v21) %s", presentFeedback ? "on, VK_GOOGLE_display_timing" :
 				xr->presentFeedback ? "off: no VK_GOOGLE_display_timing" : "off: runtime older than weave v21");
 			return true;
@@ -1067,6 +1269,8 @@ namespace
 				return false;
 			}
 			slot.capture = std::move(capture);
+			if (async)
+				return PresentAsync(slot, w, h, geo, backbuffer, complete, sessionReady, diagnostics, submit_start, woven);
 			auto* fb = slot.capture->atlas.get();
 			// Empty UI: no overlay at all. Unchanged UI: the shared buffer already
 			// holds it, so skip the copy and let the runtime reuse its filtered copy.
@@ -1300,6 +1504,209 @@ namespace
 				diagnostic_submit_ms = diagnostic_weave_ms = 0;
 			}
 			woven = ok;
+			return true;
+		}
+		// The pipelined present. One command buffer, recorded and submitted on the GS thread:
+		//  1. collect the weave of the previous frame (blocks only if it is still running);
+		//  2. wait its release fence: the DisplayXR runtime has finished reading the shared input
+		//     and overlay, and has finished writing the woven output;
+		//  3. copy this frame's atlas and UI into the shared input and overlay;
+		//  4. blit the previous frame's woven output into the backbuffer;
+		//  5. export the acquire fence (it covers both the writes of 3 and the read of 4, since the
+		//     woven output is single-buffered) and hand this frame's submit to the worker.
+		// The shared input and overlay keep their identities, so the DisplayXR runtime never has to
+		// import them again. The first frame of a session has no woven output yet and shows the left
+		// view instead.
+		bool PresentAsync(Slot& slot, int w, int h, const Geometry& geo, VkImage backbuffer, VkSemaphore complete,
+			bool sessionReady, bool diagnostics, std::chrono::steady_clock::time_point submit_start, bool& woven)
+		{
+			using Clock = std::chrono::steady_clock;
+			bool waited = false;
+			double waitMs = 0;
+			std::optional<WeaveResult> r = Collect(&waitMs, &waited);
+			bool failed = !sessionReady;
+			if (r)
+			{
+				overlayReuse.Submitted(r->ok, r->chained, r->overlayHash);
+				failed = failed || !r->ok;
+			}
+			auto exportFd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(vk->GetDevice(), "vkGetSemaphoreFdKHR");
+			auto importFd = (PFN_vkImportSemaphoreFdKHR)vkGetDeviceProcAddr(vk->GetDevice(), "vkImportSemaphoreFdKHR");
+			VkSemaphore release = VK_NULL_HANDLE;
+			if (r && r->releaseFd >= 0)
+			{
+				VkImportSemaphoreFdInfoKHR imported{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR};
+				imported.semaphore = slot.done;
+				imported.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
+				imported.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+				imported.fd = r->releaseFd;
+				if (importFd && importFd(vk->GetDevice(), &imported) == VK_SUCCESS)
+				{
+					release = slot.done;
+				}
+				else
+				{
+					pollfd fence{r->releaseFd, POLLIN, 0};
+					poll(&fence, 1, 1000);
+					close(r->releaseFd);
+					failed = true;
+				}
+				r->releaseFd = -1;
+			}
+			const bool show = !failed && r && r->output &&
+				DisplayXRPolicy::OutputMatches(w, h, r->outWidth, r->outHeight, r->output->width, r->output->height);
+			const bool hand = !failed && exportFd && importFd;
+			const bool passthrough = hand && DebugProperty("debug.armsx2.dxr.passthrough");
+			auto* fb = slot.capture->atlas.get();
+			const bool chainOverlay = hand && slot.capture->overlay && !DebugProperty("debug.armsx2.dxr.nooverlay");
+			const bool overlayUnchanged =
+				chainOverlay && slot.capture->overlay_known && overlayReuse.Unchanged(slot.capture->overlay_hash);
+			const bool copyOverlay = chainOverlay && !overlayUnchanged;
+			SharedImage* const targets[] = {hand ? slot.input.get() : nullptr, copyOverlay ? slot.overlay.get() : nullptr};
+			const uint32_t family = vk->GetGraphicsQueueFamilyIndex();
+			VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+			begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+			if (vkBeginCommandBuffer(slot.cmd[0], &begin) != VK_SUCCESS)
+				return false;
+			VkCommandBuffer cmd = slot.cmd[0];
+			Barrier(cmd, fb->GetImage(), fb->GetVkLayout(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			Barrier(cmd, backbuffer, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			for (auto* target : targets)
+			{
+				if (!target)
+					continue;
+				Barrier(cmd, target->image, target->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+					target->layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_QUEUE_FAMILY_IGNORED : VK_QUEUE_FAMILY_FOREIGN_EXT,
+					target->layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_QUEUE_FAMILY_IGNORED : family);
+			}
+			if (hand)
+				Blit(cmd, fb->GetImage(), w, h, slot.input->image, w, h);
+			if (copyOverlay)
+				Blit(cmd, backbuffer, w, h, slot.overlay->image, w, h);
+			for (auto* target : targets)
+			{
+				if (!target)
+					continue;
+				Barrier(cmd, target->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, family, VK_QUEUE_FAMILY_FOREIGN_EXT);
+				target->layout = VK_IMAGE_LAYOUT_GENERAL;
+			}
+			// The UI has been read out of the backbuffer; now it receives the picture.
+			Barrier(cmd, backbuffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+			if (passthrough)
+			{
+				Blit(cmd, fb->GetImage(), w, h, backbuffer, w, h);
+			}
+			else if (show)
+			{
+				Barrier(cmd, r->output->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_FOREIGN_EXT, family);
+				Blit(cmd, r->output->image, w, h, backbuffer, w, h);
+				Barrier(cmd, r->output->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, family, VK_QUEUE_FAMILY_FOREIGN_EXT);
+			}
+			else
+			{
+				// No woven frame yet (session start), or a failure: a defined mono picture.
+				Blit(cmd, fb->GetImage(), w / 2, h, backbuffer, w, h);
+			}
+			Barrier(cmd, fb->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fb->GetVkLayout());
+			Barrier(cmd, backbuffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+			if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
+				return false;
+			// Submit 1 waits the frame's rendering and the previous release fence, and signals the
+			// acquire fence for this frame's weave. Submit 2 re-signals the present semaphore and the
+			// slot fence; kept separate so no binary semaphore is waited and signalled in one batch.
+			const VkSemaphore waits[] = {complete, release};
+			const VkPipelineStageFlags stages[] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+			const VkSemaphore signals[] = {inputsAvailable, slot.ready};
+			VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+			submit.waitSemaphoreCount = release ? 2 : 1;
+			submit.pWaitSemaphores = waits;
+			submit.pWaitDstStageMask = stages;
+			submit.commandBufferCount = 1;
+			submit.pCommandBuffers = &cmd;
+			submit.signalSemaphoreCount = hand ? 2 : 1;
+			submit.pSignalSemaphores = signals;
+			if (vkQueueSubmit(vk->GetGraphicsQueue(), 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
+				return false;
+			VkSubmitInfo signal{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+			signal.waitSemaphoreCount = 1;
+			signal.pWaitSemaphores = &inputsAvailable;
+			signal.pWaitDstStageMask = stages;
+			signal.signalSemaphoreCount = 1;
+			signal.pSignalSemaphores = &complete;
+			vkResetFences(vk->GetDevice(), 1, &slot.fence);
+			if (vkQueueSubmit(vk->GetGraphicsQueue(), 1, &signal, slot.fence) != VK_SUCCESS)
+				return false;
+			slot.submitted = true;
+			slot.output = show ? r->output : nullptr; // Kept until this slot's fence: the blit reads it.
+			if (show && !passthrough)
+			{
+				wovenFence = r->fenceValue;
+				wovenPending = presentFeedback;
+			}
+			unsigned feedbackCount = 0;
+			if (hand)
+			{
+				int fd = -1;
+				VkSemaphoreGetFdInfoKHR fdInfo{VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR};
+				fdInfo.semaphore = slot.ready;
+				fdInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+				if (exportFd(vk->GetDevice(), &fdInfo, &fd) != VK_SUCCESS)
+				{
+					failed = true;
+				}
+				else
+				{
+					WeaveJob j;
+					j.width = w;
+					j.height = h;
+					j.geo = geo;
+					j.input = slot.input;
+					j.overlay = slot.overlay;
+					j.chainOverlay = chainOverlay;
+					j.overlayUnchanged = overlayUnchanged;
+					j.overlayKnown = slot.capture->overlay_known;
+					j.overlayHash = slot.capture->overlay_hash;
+					j.acquireFd = fd;
+					while (j.feedback.entryCount < XR_WEAVE_PRESENT_FEEDBACK_MAX_ENTRIES_DXR && !presentTimes.empty())
+					{
+						j.feedback.entries[j.feedback.entryCount++] = presentTimes.front();
+						presentTimes.pop_front();
+					}
+					feedbackCount = j.feedback.entryCount;
+					Hand(std::move(j));
+				}
+			}
+			if (diagnostics)
+			{
+				diagnostic_submit_ms += std::chrono::duration<double, std::milli>(Clock::now() - submit_start).count();
+				diagnostic_wait_ms += waitMs;
+				diagnostic_busy_waits += waited;
+				diagnostic_unwoven += !show;
+				if (r)
+					diagnostic_weave_ms += r->weaveMs;
+				diagnostic_overlay_copies += copyOverlay;
+				diagnostic_overlay_reuses += overlayUnchanged;
+				diagnostic_feedback += feedbackCount;
+				if (++diagnostic_frames == 60)
+				{
+					Console.WriteLn("DisplayXR: atlas=%dx%d half-SBS origin=%d,%d display=%d mode=async overlay_copies=%u "
+						"overlay_reuses=%u submit_cpu_ms/frame=%.3f weave_cpu_ms/frame=%.3f gs_wait_ms/frame=%.3f "
+						"busy_waits=%u unwoven=%u present_feedback=%u",
+						w, h, geo.x, geo.y, geo.display, diagnostic_overlay_copies, diagnostic_overlay_reuses,
+						diagnostic_submit_ms / diagnostic_frames, diagnostic_weave_ms / diagnostic_frames,
+						diagnostic_wait_ms / diagnostic_frames, diagnostic_busy_waits, diagnostic_unwoven, diagnostic_feedback);
+					diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = diagnostic_feedback = 0;
+					diagnostic_busy_waits = diagnostic_unwoven = 0;
+					diagnostic_submit_ms = diagnostic_weave_ms = diagnostic_wait_ms = 0;
+				}
+			}
+			else
+			{
+				diagnostic_frames = diagnostic_overlay_copies = diagnostic_overlay_reuses = diagnostic_feedback = 0;
+				diagnostic_busy_waits = diagnostic_unwoven = 0;
+				diagnostic_submit_ms = diagnostic_weave_ms = diagnostic_wait_ms = 0;
+			}
+			woven = !failed;
 			return true;
 		}
 		std::shared_ptr<Capture> atlases[GSDeviceVK::NUM_COMMAND_BUFFERS];
