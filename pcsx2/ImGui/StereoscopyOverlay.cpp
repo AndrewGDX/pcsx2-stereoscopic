@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 // Live stereoscopy overlay and isolated settings preview. (AI-assisted)
+#include "GS/LibrashaderParams.h"
 #include "StereoscopyOverlay.h"
 #include "GS/Renderers/Common/GSStereoPresentation.h"
 #include "GS/GS.h"
@@ -99,7 +100,6 @@ namespace
 		{"StereoFix_BlackLevel", TRANSLATE_NOOP("GraphicsSettingsWidget", "Black Level"), TRANSLATE_NOOP("GraphicsSettingsWidget", "Levels"), Control::Number, 0.0f, 16.0f, 1.0f, nullptr, Tab::Shaders, 0, TRANSLATE_NOOP("GraphicsSettingsWidget", "Input black level in the 0-255 color range.")},
 		{"StereoFix_WhiteLevel", TRANSLATE_NOOP("GraphicsSettingsWidget", "White Level"), TRANSLATE_NOOP("GraphicsSettingsWidget", "Levels"), Control::Number, 0.0f, 32.0f, 1.0f, nullptr, Tab::Shaders, 0, TRANSLATE_NOOP("GraphicsSettingsWidget", "Amount removed from the input white level in the 0-255 color range.")},
 		{"StereoFix_Temperature", TRANSLATE_NOOP("GraphicsSettingsWidget", "Temperature"), TRANSLATE_NOOP("GraphicsSettingsWidget", "Levels"), Control::Number, -1.0f, 1.0f, 0.01f, nullptr, Tab::Shaders, 2, TRANSLATE_NOOP("GraphicsSettingsWidget", "Warm or cool the image by adjusting red and blue.")},
-		{"StereoFix_EnableCRTFilter", TRANSLATE_NOOP("GraphicsSettingsWidget", "CRT Filter"), TRANSLATE_NOOP("GraphicsSettingsWidget", "CRT"), Control::Toggle, 0.0f, 1.0f, 1.0f, nullptr, Tab::Shaders, 0, TRANSLATE_NOOP("GraphicsSettingsWidget", "Add brightness-dependent CRT scanlines after the selected TV filter. Also available in mono.")},
 	};
 
 	constexpr size_t SETTING_COUNT = std::size(s_settings);
@@ -113,6 +113,10 @@ namespace
 	struct State
 	{
 		std::array<Value, SETTING_COUNT> values;
+		std::vector<std::string> presets;
+		std::string fallback_preset;
+		bool fallback_enabled = false;
+		bool preset_custom = false;
 		Pcsx2Config::GSOptions options;
 		std::string subtitle;
 		SettingsTransaction edits;
@@ -191,7 +195,25 @@ namespace
 	void Change(int direction, bool reset, bool confirm, float acceleration = 1.0f)
 	{
 		std::lock_guard lock(s_mutex);
-		if (s_state.navigation.Index() == SETTING_COUNT)
+		const size_t index = s_state.navigation.Index();
+		if (index > SETTING_COUNT)
+		{
+			const std::string& preset = s_state.presets[index - SETTING_COUNT - 1];
+			auto& options = s_state.options;
+			const bool active = options.LibrashaderEnabled && options.LibrashaderPreset == preset;
+			const bool enable = confirm ? !active : direction > 0;
+			if (!reset && enable == active)
+				return;
+			options.LibrashaderEnabled = reset ? s_state.game && s_state.fallback_enabled : enable;
+			options.LibrashaderPreset = reset ? (s_state.game ? s_state.fallback_preset : GUEST_HD_PRESET) : preset;
+			const std::string enabled = options.LibrashaderEnabled ? "true" : "false";
+			s_state.edits.Set("LibrashaderEnabled", reset ? std::nullopt : std::optional(enabled), enabled);
+			s_state.edits.Set("LibrashaderPreset", reset ? std::nullopt : std::optional(options.LibrashaderPreset), options.LibrashaderPreset);
+			s_state.preset_custom = s_state.game && !reset;
+			s_preview_dirty = true;
+			return;
+		}
+		if (index == SETTING_COUNT)
 		{
 			s_state.position = reset ? 0 : std::clamp(s_state.position + direction, 0, static_cast<int>(std::size(POSITIONS)) - 1);
 			return;
@@ -312,12 +334,15 @@ size_t StereoscopyOverlay::Navigation::Index() const
 {
 	const auto settings = GetSettings(tab);
 	const size_t row = selected[static_cast<size_t>(tab)];
-	return row == settings.size() ? GetSettings().size() : static_cast<size_t>(settings.data() - GetSettings().data()) + row;
+	if (row < settings.size())
+		return static_cast<size_t>(settings.data() - GetSettings().data()) + row;
+	const size_t extra = tab == Tab::Shaders ? preset_count : 0;
+	return GetSettings().size() + (row < settings.size() + extra ? 1 + row - settings.size() : 0);
 }
 
 void StereoscopyOverlay::Navigation::Move(int direction)
 {
-	const int count = static_cast<int>(GetSettings(tab).size()) + 1;
+	const int count = static_cast<int>(GetSettings(tab).size() + (tab == Tab::Shaders ? preset_count : 0)) + 1;
 	size_t& row = selected[static_cast<size_t>(tab)];
 	row = (static_cast<int>(row) + direction + count) % count;
 }
@@ -334,7 +359,7 @@ bool StereoscopyOverlay::IsEnabled(const Setting& setting, const Pcsx2Config::GS
 	const std::string_view key(setting.key);
 	if (setting.tab == Tab::Shaders)
 	{
-		if (key == "StereoFix_EnableAutoGamma" || key == "StereoFix_EnableLuminanceBlend" || key == "StereoFix_EnableLevels" || key == "StereoFix_EnableCRTFilter")
+		if (key == "StereoFix_EnableAutoGamma" || key == "StereoFix_EnableLuminanceBlend" || key == "StereoFix_EnableLevels")
 			return true;
 		if (key == "StereoFix_ContrastIntensity")
 			return options.StereoFix_EnableAutoGamma;
@@ -424,6 +449,17 @@ void StereoscopyOverlay::Toggle()
 		state.subtitle = game ? fmt::format("{} — {}", TRANSLATE("StereoscopyOverlay", "Game settings"), VMManager::GetTitle(false)) : TRANSLATE("StereoscopyOverlay", "Global settings");
 		state.position = PositionIndex(base->GetStringValue("UI", POSITION_KEY, "Left"));
 		state.initial_position = state.position;
+#ifdef ENABLE_LIBRASHADER
+		state.presets = GetLibrashaderPresets(*base, options.LibrashaderPreset);
+		state.preset_custom = game && (game->ContainsValue(SECTION, "LibrashaderPreset") || game->ContainsValue(SECTION, "LibrashaderEnabled"));
+		if (game)
+		{
+			state.fallback_enabled = base->GetBoolValue(SECTION, "LibrashaderEnabled", false);
+			state.fallback_preset = base->GetStringValue(SECTION, "LibrashaderPreset", GUEST_HD_PRESET);
+			if (!state.fallback_preset.empty() && std::find(state.presets.begin(), state.presets.end(), state.fallback_preset) == state.presets.end())
+				state.presets.push_back(state.fallback_preset);
+		}
+#endif
 		for (size_t i = 0; i < SETTING_COUNT; i++)
 		{
 			const char* key = s_settings[i].key;
@@ -437,6 +473,8 @@ void StereoscopyOverlay::Toggle()
 	{
 		std::lock_guard lock(s_mutex);
 		state.navigation = s_state.navigation;
+		state.navigation.preset_count = state.presets.size();
+		state.navigation.selected[1] = std::min(state.navigation.selected[1], GetSettings(Tab::Shaders).size() + state.presets.size());
 		state.navigation.tab = Tab::Stereoscopy;
 		s_state = std::move(state);
 	}
@@ -684,8 +722,19 @@ void StereoscopyOverlay::Render()
 	ImDrawList* draw = ImGui::GetForegroundDrawList();
 	ImFont* font = ImGuiManager::GetStandardFont();
 	const size_t tab_index = static_cast<size_t>(state.navigation.tab);
-	const auto settings = GetSettings(state.navigation.tab);
-	const size_t begin = static_cast<size_t>(settings.data() - s_settings);
+	const auto fixed = GetSettings(state.navigation.tab);
+	const size_t begin = static_cast<size_t>(fixed.data() - s_settings);
+	std::vector<Setting> settings(fixed.begin(), fixed.end());
+	std::vector<std::string> labels;
+	if (state.navigation.tab == Tab::Shaders)
+	{
+		labels.reserve(state.presets.size());
+		for (const auto& preset : state.presets)
+		{
+			labels.push_back(GetLibrashaderLabel(preset));
+			settings.push_back({preset.c_str(), labels.back().c_str(), TRANSLATE_NOOP("GraphicsSettingsWidget", "Shader Presets"), Control::Toggle});
+		}
+	}
 	const size_t selected = state.navigation.selected[tab_index];
 	size_t first = state.navigation.first[tab_index];
 	const auto index_at = [&](size_t row) { return row == settings.size() ? SETTING_COUNT : begin + row; };
@@ -738,15 +787,16 @@ void StereoscopyOverlay::Render()
 		draw->AddLine(ImVec2(x + pad, y + 86 * scale), ImVec2(x + width - pad, y + 86 * scale), IM_COL32(255, 255, 255, 90));
 		auto row = [&](size_t row_index, float ry) {
 			const size_t index = index_at(row_index);
-			const bool position = index == SETTING_COUNT;
-			const Setting* setting = position ? nullptr : &s_settings[index];
-			const bool enabled = position || IsEnabled(*setting, state.options);
+			const bool position = row_index == settings.size();
+			const bool preset = !position && row_index >= fixed.size();
+			const Setting* setting = position ? nullptr : &settings[row_index];
+			const bool enabled = position || preset || IsEnabled(*setting, state.options);
 			const float height = item_height(row_index);
 			const ImU32 color = enabled ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 110);
 			if (selected == row_index)
 				draw->AddRectFilled(ImVec2(x + 8 * scale, ry), ImVec2(x + width - 8 * scale, ry + height - 3 * scale), IM_COL32(255, 255, 255, 48), 5 * scale);
 			const float control_x = x + width * 0.60f;
-			const char* label = position ? TRANSLATE("StereoscopyOverlay", "Overlay position") : TRANSLATE("GraphicsSettingsWidget", setting->label);
+			const char* label = position ? TRANSLATE("StereoscopyOverlay", "Overlay position") : preset ? setting->label : TRANSLATE("GraphicsSettingsWidget", setting->label);
 			const float label_width = !position && setting->control == Control::Toggle ?
 			                              width - pad * 2 - 40 * scale :
 			                              width * 0.56f - pad;
@@ -756,12 +806,12 @@ void StereoscopyOverlay::Render()
 				label_size -= scale;
 			draw->AddText(font, label_size, ImVec2(x + pad, ry + 5 * scale), color, label, nullptr, label_width);
 			if (state.game && !position)
-				text(x + pad, ry + 43 * scale, state.values[index].custom ? TRANSLATE("StereoscopyOverlay", "Custom") : TRANSLATE("StereoscopyOverlay", "Global"), 11 * scale, width * 0.5f, enabled);
+				text(x + pad, ry + 43 * scale, (preset ? state.preset_custom : state.values[index].custom) ? TRANSLATE("StereoscopyOverlay", "Custom") : TRANSLATE("StereoscopyOverlay", "Global"), 11 * scale, width * 0.5f, enabled);
 			if (!position && setting->control == Control::Toggle)
 			{
 				const ImVec2 a(x + width - pad - 24 * scale, ry + 9 * scale), b(a.x + 22 * scale, a.y + 22 * scale);
 				draw->AddRect(a, b, color, 2 * scale, 2 * scale);
-				if (Checked(state.values[index].current))
+				if (preset ? (state.options.LibrashaderEnabled && state.options.LibrashaderPreset == setting->key) : Checked(state.values[index].current))
 				{
 					draw->AddLine(ImVec2(a.x + 4 * scale, a.y + 11 * scale), ImVec2(a.x + 9 * scale, a.y + 17 * scale), color, 2 * scale);
 					draw->AddLine(ImVec2(a.x + 9 * scale, a.y + 17 * scale), ImVec2(a.x + 19 * scale, a.y + 4 * scale), color, 2 * scale);

@@ -53,14 +53,6 @@ struct PresentPass
 		float2 adjusted = AdjustedEyeUV(uv);
 		if (EffectEnabled(1u) && !EffectEnabled(2u) && (any(adjusted < float2(0.0, 0.0)) || any(adjusted > float2(1.0, 1.0))))
 			return float4(0.0);
-		if (EffectEnabled(64u))
-		{
-			float3 work = clamp(color.rgb, 0.0, 1.0);
-			float brightness = max(max(work.r, work.g), work.b);
-			float line_pos = abs(fract(q.y * ((cb.source_rect.zw - cb.source_rect.xy) * cb.source_resolution).y) - 0.5) * 2.0;
-			float beam_line = line_pos * mix(0.6, 0.3, brightness);
-			color.rgb = work * exp2(-mix(0.5, 1.0, line_pos) * beam_line * beam_line * 1.5);
-		}
 		if (EffectEnabled(8u))
 		{
 			float3 linear_color = pow(max(color.rgb, float3(0.0)), float3(2.2));

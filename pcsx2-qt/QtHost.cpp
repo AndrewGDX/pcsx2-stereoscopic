@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "GS/LibrashaderParams.h"
 #include "AutoUpdaterDialog.h"
 #include "Debugger/DebuggerWindow.h"
 #include "DisplayWidget.h"
@@ -1395,6 +1396,9 @@ bool QtHost::InitializeConfig()
 		if (!s_run_setup_wizard)
 			SaveSettings();
 	}
+
+	if (MigrateLibrashaderSettings(*s_base_settings_interface))
+		SaveSettings();
 
 	if (!s_base_settings_interface->GetBoolValue("UI", "StereoscopyOverlayHotkeyInitialized", false) ||
 		!s_base_settings_interface->GetBoolValue("UI", "ConvergenceCycleHotkeyInitialized", false))

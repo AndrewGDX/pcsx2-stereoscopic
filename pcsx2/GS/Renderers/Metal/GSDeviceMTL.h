@@ -251,6 +251,9 @@ public:
 	MRCOwned<id<MTLComputePipelineState>> m_cas_pipeline[2];
 	std::vector<MRCOwned<id<MTLRenderPipelineState>>> m_convert_pipeline;
 	MRCOwned<id<MTLRenderPipelineState>> m_present_pipeline[static_cast<int>(PresentShader::Count)];
+#ifdef ENABLE_LIBRASHADER
+	MRCOwned<id<MTLRenderPipelineState>> m_present_pipeline_offscreen[static_cast<int>(PresentShader::Count)];
+#endif
 	MRCOwned<id<MTLRenderPipelineState>> m_merge_pipeline[4];
 	MRCOwned<id<MTLRenderPipelineState>> m_interlace_pipeline[NUM_INTERLACE_SHADERS];
 	MRCOwned<id<MTLRenderPipelineState>> m_datm_pipeline[4];
@@ -394,6 +397,15 @@ public:
 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) override;
 
 	bool DoCAS(GSTexture* sTex, GSTexture* dTex, bool sharpen_only, const std::array<u32, NUM_CAS_CONSTANTS>& constants) override;
+
+#ifdef ENABLE_LIBRASHADER
+
+	GSTexture* CreateLibrashaderTarget(int width, int height) override;
+	bool CreateLibrashaderFilterChain(u32 eye, const std::string& preset_path) override;
+	void DestroyLibrashaderFilterChain(u32 eye) override;
+	bool DoLibrashader(u32 eye, GSTexture* sTex, GSTexture* dTex) override;
+	void ApplyLibrashaderChainParams(u32 eye, const std::vector<std::pair<std::string, float>>& params) override;
+#endif
 
 	MRCOwned<id<MTLFunction>> LoadShader(NSString* name);
 	MRCOwned<id<MTLRenderPipelineState>> MakePipeline(MTLRenderPipelineDescriptor* desc, id<MTLFunction> vertex, id<MTLFunction> fragment, NSString* name);

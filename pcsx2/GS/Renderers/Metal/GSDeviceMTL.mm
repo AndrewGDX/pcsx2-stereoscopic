@@ -1329,6 +1329,10 @@ bool GSDeviceMTL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 		NSString* name = [NSString stringWithCString:ShaderEntryPoint(conv) encoding:NSUTF8StringEncoding];
 		pdesc.colorAttachments[0].pixelFormat = layer_px_fmt;
 		m_present_pipeline[i] = MakePipeline(pdesc, vs_convert, LoadShader(conv == PresentShader::COPY ? @"ps_present_copy" : name), [NSString stringWithFormat:@"present_%s", ShaderEntryPoint(conv) + 3]);
+#ifdef ENABLE_LIBRASHADER
+		pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+		m_present_pipeline_offscreen[i] = MakePipeline(pdesc, vs_convert, LoadShader(conv == PresentShader::COPY ? @"ps_present_copy" : name), [NSString stringWithFormat:@"present_%s", ShaderEntryPoint(conv) + 3]);
+#endif
 	}
 
 	pdesc.colorAttachments[0].pixelFormat = ConvertPixelFormat(GSTexture::Format::Color);
@@ -1786,6 +1790,10 @@ void GSDeviceMTL::PresentRect(GSTexture* sTex, const GSVector4& sRect, GSTexture
 	cb.SetTarget(dRect, ds);
 	cb.Effects = effects;
 	id<MTLRenderPipelineState> pipe = m_present_pipeline[static_cast<int>(shader)];
+#ifdef ENABLE_LIBRASHADER
+	if (dTex)
+		pipe = m_present_pipeline_offscreen[static_cast<int>(shader)];
+#endif
 
 	if (dTex)
 	{
@@ -2849,5 +2857,124 @@ void GSDeviceMTL::RenderImGui(ImDrawData* data)
 
 	[enc popDebugGroup];
 }
+
+#ifdef ENABLE_LIBRASHADER
+#define LIBRA_RUNTIME_METAL
+#include "GS/LibrashaderParams.h"
+#include <librashader/librashader.h>
+
+GSTexture* GSDeviceMTL::CreateLibrashaderTarget(int width, int height)
+{
+	// librashader selects BGRA for 8-bit Metal pipelines, including the final pass. (AI-assisted)
+	@autoreleasepool
+	{
+		MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+			width:width height:height mipmapped:NO];
+		desc.storageMode = MTLStorageModePrivate;
+		desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+		auto texture = MRCTransfer([m_dev.dev newTextureWithDescriptor:desc]);
+		return texture ? new GSTextureMTL(this, texture, nil, GSTexture::RenderTarget, GSTexture::Format::Color) : nullptr;
+	}
+}
+
+bool GSDeviceMTL::CreateLibrashaderFilterChain(u32 eye, const std::string &preset_path) {
+  @autoreleasepool {
+    libra_shader_preset_t preset = nullptr;
+    libra_error_t err = libra_preset_create(preset_path.c_str(), &preset);
+    if (err) {
+      Console.ErrorFmt("librashader: Metal preset create failed for '{}': {}",
+                       preset_path, GetLibrashaderError(err));
+      return false;
+    }
+
+    filter_chain_mtl_opt_t opts = {};
+    opts.version = LIBRASHADER_CURRENT_VERSION;
+
+    libra_mtl_filter_chain_t chain = nullptr;
+    err = libra_mtl_filter_chain_create(&preset, m_queue, &opts, &chain);
+    if (err) {
+      Console.ErrorFmt("librashader: Metal chain create failed for '{}': {}",
+                       preset_path, GetLibrashaderError(err));
+      libra_preset_free(&preset);
+      return false;
+    }
+    if (!chain) {
+      Console.ErrorFmt("librashader: Metal chain create failed for '{}': no "
+                       "error returned and no chain created",
+                       preset_path);
+      return false;
+    }
+    m_librashader_chain[eye] = chain;
+
+    return true;
+  }
+}
+
+void GSDeviceMTL::DestroyLibrashaderFilterChain(u32 eye) {
+  @autoreleasepool {
+    if (m_librashader_chain[eye]) {
+      libra_mtl_filter_chain_t chain =
+          static_cast<libra_mtl_filter_chain_t>(m_librashader_chain[eye]);
+      libra_mtl_filter_chain_free(&chain);
+      m_librashader_chain[eye] = nullptr;
+    }
+  }
+}
+
+bool GSDeviceMTL::DoLibrashader(u32 eye, GSTexture *sTex, GSTexture *dTex) {
+  @autoreleasepool {
+    GSTextureMTL &src = static_cast<GSTextureMTL &>(*sTex);
+    GSTextureMTL &dst = static_cast<GSTextureMTL &>(*dTex);
+
+    EndRenderPass();
+
+    // can't have a stray blit encoder open when librashader spins up its own
+    // render pass on this cmdbuf.
+    if (m_late_texture_upload_encoder) {
+      [m_late_texture_upload_encoder endEncoding];
+      m_late_texture_upload_encoder = nullptr;
+    }
+
+    const libra_viewport_t vp = {0.0f, 0.0f, static_cast<u32>(dst.GetWidth()),
+                                 static_cast<u32>(dst.GetHeight())};
+    frame_mtl_opt_t frame_opts = {};
+    frame_opts.version = LIBRASHADER_CURRENT_VERSION;
+    frame_opts.frame_direction = 1;
+    frame_opts.total_subframes = 1;
+    frame_opts.current_subframe = 1;
+
+    libra_mtl_filter_chain_t chain =
+        static_cast<libra_mtl_filter_chain_t>(m_librashader_chain[eye]);
+    libra_error_t err = libra_mtl_filter_chain_frame(
+        &chain, GetRenderCmdBuf(), m_librashader_frame_count, src.GetTexture(),
+        dst.GetTexture(), &vp, nullptr, &frame_opts);
+
+    if (err) {
+      Console.ErrorFmt("librashader: Metal frame rendering failed: {}",
+                       GetLibrashaderError(err));
+      return false;
+    }
+
+    return true;
+  }
+}
+
+void GSDeviceMTL::ApplyLibrashaderChainParams(u32 eye,
+    const std::vector<std::pair<std::string, float>> &params) {
+  @autoreleasepool {
+    if (!m_librashader_chain[eye])
+      return;
+    libra_mtl_filter_chain_t chain =
+        static_cast<libra_mtl_filter_chain_t>(m_librashader_chain[eye]);
+    for (const auto &[name, value] : params) {
+      libra_error_t err =
+          libra_mtl_filter_chain_set_param(&chain, name.c_str(), value);
+      if (err)
+        libra_error_free(&err);
+    }
+  }
+}
+
+#endif // ENABLE_LIBRASHADER
 
 #endif // __APPLE__

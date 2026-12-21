@@ -643,6 +643,13 @@ public:
 	void SetScissor(const GSVector4i& scissor);
 	void SetPipeline(const ID3D12PipelineState* pipeline);
 
+#ifdef ENABLE_LIBRASHADER
+	bool CreateLibrashaderFilterChain(u32 eye, const std::string& preset_path) override;
+	void DestroyLibrashaderFilterChain(u32 eye) override;
+	bool DoLibrashader(u32 eye, GSTexture* sTex, GSTexture* dTex) override;
+	void ApplyLibrashaderChainParams(u32 eye, const std::vector<std::pair<std::string, float>>& params) override;
+#endif
+
 private:
 	enum DIRTY_FLAG : u32
 	{
@@ -738,4 +745,7 @@ private:
 
 	// current pipeline selector - we save this in the struct to avoid re-zeroing it every draw
 	PipelineSelector m_pipeline_selector = {};
+
+#ifdef ENABLE_LIBRASHADER
+#endif
 };

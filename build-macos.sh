@@ -129,7 +129,9 @@ if [ ! -f "$DEPS_STAMP" ]; then
 else
 	printf 'Reusing cached dependencies.\n'
 fi
-for LIBRARY in libQt6Core.dylib libSDL3.dylib libshaderc_shared.dylib libMoltenVK.dylib libavcodec.dylib; do
+require cargo 'Install the Rust toolchain to build librashader.'
+bash "$ROOT/.github/workflows/scripts/macos/build-librashader.sh" "$DEPS_PREFIX" "$DEPS_DIR/librashader"
+for LIBRARY in liblibrashader.dylib libQt6Core.dylib libSDL3.dylib libshaderc_shared.dylib libMoltenVK.dylib libavcodec.dylib; do
 	[ -f "$DEPS_PREFIX/lib/$LIBRARY" ] || die "Dependency cache is incomplete: $LIBRARY. Remove $DEPS_STAMP and retry."
 done
 [ -x "$DEPS_PREFIX/bin/macdeployqt" ] || die "macdeployqt is missing from $DEPS_PREFIX"
@@ -188,7 +190,7 @@ CONFIG_ARGS=(
 	"-DCMAKE_PREFIX_PATH=$DEPS_PREFIX" "-DFFMPEG_ROOT=$DEPS_PREFIX"
 	"-DCMAKE_IGNORE_PREFIX_PATH=$ROOT/deps;/usr/local;/opt/homebrew"
 	-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF
-	-DENABLE_QT_UI=ON -DUSE_VULKAN=ON -DUSE_LINKED_FFMPEG=ON
+	-DUSE_LIBRASHADER=ON -DENABLE_QT_UI=ON -DUSE_VULKAN=ON -DUSE_LINKED_FFMPEG=ON
 	-DENABLE_TESTS=OFF -DENABLE_GSRUNNER=OFF -DUSE_ASAN=OFF
 	-DUSE_PGO_GENERATE=OFF -DUSE_PGO_OPTIMIZE=OFF -DUSE_VTUNE=OFF
 	-DSKIP_POSTPROCESS_BUNDLE=ON
@@ -229,11 +231,12 @@ QT_BUNDLE_UUID=
 if [ -f "$APP/Contents/Frameworks/libQt6Core.6.dylib" ]; then
 	QT_BUNDLE_UUID="$(qt_uuid "$APP/Contents/Frameworks/libQt6Core.6.dylib")"
 fi
-PACKAGE_KEY="$(printf '%s\n' "$DEPS_KEY" "$QT_SOURCE_UUID" | hash_stream)"
+PACKAGE_KEY="$(printf '%s\n' "$DEPS_KEY" "$QT_SOURCE_UUID" "$(qt_uuid "$DEPS_PREFIX/lib/liblibrashader.dylib")" | hash_stream)"
 PACKAGED=0
 if [ "$MODE" != dev ] || [ ! -f "$BUILD_DIR/packaged-deps" ] ||
 	[ "$(cat "$BUILD_DIR/packaged-deps")" != "$PACKAGE_KEY" ] ||
 	[ "$QT_BUNDLE_UUID" != "$QT_SOURCE_UUID" ] ||
+	[ ! -f "$APP/Contents/Frameworks/liblibrashader.dylib" ] ||
 	[ ! -f "$APP/Contents/Resources/qt.conf" ]; then
 	# macdeployqt otherwise keeps existing libraries, even after a Qt upgrade.
 	"$DEPS_PREFIX/bin/macdeployqt" "$APP" -no-strip -always-overwrite "-libpath=$DEPS_PREFIX/lib"

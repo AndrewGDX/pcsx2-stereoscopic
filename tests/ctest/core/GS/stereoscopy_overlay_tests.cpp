@@ -268,7 +268,8 @@ TEST(StereoscopyOverlay, ControlsMatchSerializedSettingsAndExcludeDebugFilters)
 			EXPECT_GT(setting.maximum, setting.minimum);
 	}
 	EXPECT_TRUE(debug_action);
-	EXPECT_EQ(seen.size(), 61u);
+	EXPECT_FALSE(seen.contains("StereoFix_EnableCRTFilter"));
+	EXPECT_EQ(seen.size(), 60u);
 }
 
 TEST(StereoscopyOverlay, DisabledControlsFollowQtDependencies)

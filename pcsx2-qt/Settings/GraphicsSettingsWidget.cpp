@@ -17,9 +17,6 @@
 #include "pcsx2/GS/GS.h"
 #include "pcsx2/GS/GSCapture.h"
 #include "pcsx2/GS/GSUtil.h"
-#include "pcsx2/ImGui/StereoscopyOverlay.h"
-#include "common/MemorySettingsInterface.h"
-#include "common/SettingsWrapper.h"
 #include <QtWidgets/QDoubleSpinBox>
 
 struct RendererInfo
@@ -61,8 +58,6 @@ static const char* s_anisotropic_filtering_entries[] = {QT_TRANSLATE_NOOP("Graph
 static const char* s_anisotropic_filtering_values[] = {"0", "2", "4", "8", "16", nullptr};
 
 static constexpr int DEFAULT_INTERLACE_MODE = 0;
-static constexpr int DEFAULT_TV_SHADER_MODE = 0;
-static constexpr int DEFAULT_CAS_SHARPNESS = 50;
 
 GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, QWidget* parent)
 	: SettingsWidget(settings_dialog, parent)
@@ -86,7 +81,6 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 	m_hardware_fixes_tab = setupTab(m_fixes, tr("Hardware Fixes"));
 	m_upscaling_fixes_tab = setupTab(m_upscaling, tr("Upscaling Fixes"));
 	m_texture_replacement_tab = setupTab(m_texture, tr("Texture Replacement"));
-	setupTab(m_post, tr("Post-Processing"));
 	setupTab(m_capture, tr("Media Capture"));
 	m_advanced_tab = setupTab(m_advanced, tr("Advanced"));
 	setCurrentTab(m_stereoscopy_tab);
@@ -555,75 +549,6 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 		m_texture.texturesReset = nullptr;
 		m_texture.textureDescriptionText = nullptr;
 	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// Post-Processing Settings
-	//////////////////////////////////////////////////////////////////////////
-	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_post.fxaa, "EmuCore/GS", "fxaa", false);
-	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_post.shadeBoost, "EmuCore/GS", "ShadeBoost", false);
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_post.shadeBoostBrightness, "EmuCore/GS", "ShadeBoost_Brightness", Pcsx2Config::GSOptions::DEFAULT_SHADEBOOST_BRIGHTNESS);
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_post.shadeBoostContrast, "EmuCore/GS", "ShadeBoost_Contrast", Pcsx2Config::GSOptions::DEFAULT_SHADEBOOST_CONTRAST);
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_post.shadeBoostGamma, "EmuCore/GS", "ShadeBoost_Gamma", Pcsx2Config::GSOptions::DEFAULT_SHADEBOOST_GAMMA);
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_post.shadeBoostSaturation, "EmuCore/GS", "ShadeBoost_Saturation", Pcsx2Config::GSOptions::DEFAULT_SHADEBOOST_SATURATION);
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_post.tvShader, "EmuCore/GS", "TVShader", DEFAULT_TV_SHADER_MODE);
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_post.casMode, "EmuCore/GS", "CASMode", static_cast<int>(Pcsx2Config::GSOptions::DEFAULT_CAS_MODE));
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_post.casSharpness, "EmuCore/GS", "CASSharpness", DEFAULT_CAS_SHARPNESS);
-
-	// All three settings interfaces share shader ranges, dependencies, and precision. (AI-assisted)
-	{
-		MemorySettingsInterface defaults;
-		SettingsSaveWrapper save(defaults);
-		Pcsx2Config::GSOptions factory;
-		factory.LoadSave(save);
-		std::string_view previous_group;
-		QGroupBox* group = nullptr;
-		QGridLayout* grid = nullptr;
-		int row = 0;
-		for (const auto& setting : StereoscopyOverlay::GetSettings(StereoscopyOverlay::Tab::Shaders))
-		{
-			if (previous_group != setting.group)
-			{
-				previous_group = setting.group;
-				group = new QGroupBox(tr(setting.group), m_post.verticalLayout->parentWidget());
-				grid = new QGridLayout(group);
-				grid->setColumnStretch(0, 1);
-				m_post.verticalLayout->insertWidget(m_post.verticalLayout->count() - 1, group);
-				row = 0;
-			}
-			QWidget* control;
-			if (setting.control == StereoscopyOverlay::Control::Toggle)
-			{
-				auto* check = new QCheckBox(tr(setting.label), group);
-				check->setObjectName(QString::fromUtf8(setting.key));
-				SettingWidgetBinder::BindWidgetToBoolSetting(sif, check, "EmuCore/GS", setting.key, false);
-				connect(check, &QCheckBox::checkStateChanged, this, &GraphicsSettingsWidget::updateShaderControls);
-				grid->addWidget(check, row++, 0, 1, 2);
-				control = check;
-			}
-			else
-			{
-				auto* spin = new QDoubleSpinBox(group);
-				spin->setObjectName(QString::fromUtf8(setting.key));
-				spin->setDecimals(setting.precision);
-				spin->setRange(setting.minimum, setting.maximum);
-				spin->setSingleStep(setting.step);
-				auto* label = new QLabel(tr(setting.label), group);
-				label->setObjectName(QString::fromUtf8(setting.key) + QStringLiteral("Label"));
-				label->setBuddy(spin);
-				grid->addWidget(label, row, 0);
-				grid->addWidget(spin, row++, 1);
-				SettingWidgetBinder::BindWidgetToFloatSetting(sif, spin, "EmuCore/GS", setting.key, defaults.GetFloatValue("EmuCore/GS", setting.key));
-				control = spin;
-			}
-			dialog()->registerWidgetHelp(control, tr(setting.label),
-				QString::fromStdString(defaults.GetStringValue("EmuCore/GS", setting.key)), tr(setting.help));
-		}
-		connect(m_stereo.stereoscopicMode, &QComboBox::currentIndexChanged, this, &GraphicsSettingsWidget::updateShaderControls);
-		updateShaderControls();
-	}
-
-	connect(m_post.shadeBoost, &QCheckBox::checkStateChanged, this, &GraphicsSettingsWidget::onShadeBoostChanged);
-	onShadeBoostChanged();
 
 	//////////////////////////////////////////////////////////////////////////
 	// Advanced Settings
@@ -1161,32 +1086,6 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 		dialog()->registerWidgetHelp(m_texture.precacheTextureReplacements, tr("Precache Textures"), tr("Unchecked"), tr("Preloads all replacement textures to memory. Not necessary with asynchronous loading."));
 	}
 
-	// Post Processing tab
-	{
-		//: You might find an official translation for this on AMD's website (Spanish version linked): https://www.amd.com/es/technologies/radeon-software-fidelityfx
-		dialog()->registerWidgetHelp(m_post.casMode, tr("Contrast Adaptive Sharpening"), tr("None (Default)"), tr("Enables FidelityFX Contrast Adaptive Sharpening."));
-
-		dialog()->registerWidgetHelp(m_post.casSharpness, tr("Sharpness"), tr("50%"), tr("Determines the intensity the sharpening effect in CAS post-processing."));
-
-		dialog()->registerWidgetHelp(m_post.shadeBoost, tr("Shade Boost"), tr("Unchecked"),
-			tr("Enables saturation, contrast, and brightness to be adjusted. Values of brightness, saturation, and contrast are at default "
-			   "50."));
-
-		dialog()->registerWidgetHelp(
-			m_post.fxaa, tr("FXAA"), tr("Unchecked"), tr("Applies the FXAA anti-aliasing algorithm to improve the visual quality of games."));
-
-		dialog()->registerWidgetHelp(m_post.shadeBoostBrightness, tr("Brightness"), tr("50"), tr("Adjusts brightness. 50 is normal."));
-
-		dialog()->registerWidgetHelp(m_post.shadeBoostContrast, tr("Contrast"), tr("50"), tr("Adjusts contrast. 50 is normal."));
-
-		dialog()->registerWidgetHelp(m_post.shadeBoostGamma, tr("Gamma"), tr("50"), tr("Adjusts gamma. 50 is normal."));
-
-		dialog()->registerWidgetHelp(m_post.shadeBoostSaturation, tr("Saturation"), tr("50"), tr("Adjusts saturation. 50 is normal."));
-
-		dialog()->registerWidgetHelp(m_post.tvShader, tr("TV Shader"), tr("None (Default)"),
-			tr("Applies a shader which replicates the visual effects of different styles of television sets."));
-	}
-
 	// Recording tab
 	{
 		dialog()->registerWidgetHelp(m_capture.videoCaptureCodec, tr("Video Codec"), tr("Default"),
@@ -1340,15 +1239,6 @@ void GraphicsSettingsWidget::onTrilinearFilteringChanged()
 	const bool forced_bilinear = (dialog()->getEffectiveIntValue("EmuCore/GS", "TriFilter", static_cast<int>(Pcsx2Config::GSOptions::DEFAULT_TRILINEAR_FILTERING_MODE)) >=
 								  static_cast<int>(TriFiltering::Forced));
 	m_hw.textureFiltering->setDisabled(forced_bilinear);
-}
-
-void GraphicsSettingsWidget::onShadeBoostChanged()
-{
-	const bool enabled = dialog()->getEffectiveBoolValue("EmuCore/GS", "ShadeBoost", false);
-	m_post.shadeBoostBrightness->setEnabled(enabled);
-	m_post.shadeBoostContrast->setEnabled(enabled);
-	m_post.shadeBoostGamma->setEnabled(enabled);
-	m_post.shadeBoostSaturation->setEnabled(enabled);
 }
 
 void GraphicsSettingsWidget::onStereoscopicModeChanged()
@@ -1790,24 +1680,3 @@ void GraphicsSettingsWidget::onUiDetectThresholdChanged()
 																							QString::number(value));
 }
 #include "moc_GraphicsSettingsWidget.cpp"
-
-void GraphicsSettingsWidget::updateShaderControls()
-{
-	Pcsx2Config::GSOptions options;
-	options.StereoMode = dialog()->getEffectiveStringValue("EmuCore/GS", "StereoMode", "Half SBS (Side-by-Side)") == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
-	options.StereoFix_EnableShiftTilt = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoFix_EnableShiftTilt", false);
-	options.StereoFix_EnableVignette = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoFix_EnableVignette", false);
-	options.StereoFix_ExtendEdges = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoFix_ExtendEdges", false);
-	options.StereoFix_EnableAutoGamma = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoFix_EnableAutoGamma", false);
-	options.StereoFix_EnableLuminanceBlend = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoFix_EnableLuminanceBlend", false);
-	options.StereoFix_EnableLevels = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoFix_EnableLevels", false);
-	options.StereoFix_EnableCRTFilter = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoFix_EnableCRTFilter", false);
-	for (const auto& setting : StereoscopyOverlay::GetSettings(StereoscopyOverlay::Tab::Shaders))
-	{
-		const bool enabled = StereoscopyOverlay::IsEnabled(setting, options);
-		if (auto* widget = findChild<QWidget*>(QString::fromUtf8(setting.key)))
-			widget->setEnabled(enabled);
-		if (auto* label = findChild<QWidget*>(QString::fromUtf8(setting.key) + QStringLiteral("Label")))
-			label->setEnabled(enabled);
-	}
-}

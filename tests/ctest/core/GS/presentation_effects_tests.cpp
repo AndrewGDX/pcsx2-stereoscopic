@@ -3,6 +3,7 @@
 
 // Presentation parameters must be independent of the GPU backend. (AI-assisted)
 #include "GS/Renderers/Common/GSPresentationEffects.h"
+#include "GS/LibrashaderParams.h"
 #include "GS/Renderers/Common/GSDevice.h"
 #include "ImGui/StereoscopyOverlay.h"
 #include "common/MemorySettingsInterface.h"
@@ -43,16 +44,16 @@ TEST(PresentationEffects, NativePixelOffsetsIgnoreInternalAndPresentationResolut
 	}
 }
 
-TEST(PresentationEffects, MonoRetainsOnlyColorAndCRTEffects)
+TEST(PresentationEffects, MonoRetainsOnlyColorEffects)
 {
 	Pcsx2Config::GSOptions options;
 	options.StereoFix_EnableShiftTilt = options.StereoFix_EnableVignette = options.StereoFix_ExtendEdges = true;
 	options.StereoFix_EnableAutoGamma = options.StereoFix_EnableLuminanceBlend = true;
-	options.StereoFix_EnableLevels = options.StereoFix_EnableCRTFilter = true;
+	options.StereoFix_EnableLevels = true;
 	const auto mono = Prepare(options, Eye::Mono, GSVector2(640, 480), GSVector2(640, 480), 0, false);
 	const auto stereo = Prepare(options, Eye::Left, GSVector2(640, 480), GSVector2(640, 480), 0, true);
-	EXPECT_EQ(mono.flags, Contrast | Blend | Levels | CRT);
-	EXPECT_EQ(stereo.flags, ShiftTilt | ExtendEdges | Vignette | Contrast | Blend | Levels | CRT | FlipY);
+	EXPECT_EQ(mono.flags, Contrast | Blend | Levels);
+	EXPECT_EQ(stereo.flags, ShiftTilt | ExtendEdges | Vignette | Contrast | Blend | Levels | FlipY);
 }
 
 TEST(PresentationEffects, MalformedSettingsCannotProduceInvalidGPUParameters)
@@ -172,4 +173,114 @@ TEST(PresentationEffects, TransactionsMergeAcrossTabsAndResetToInheritance)
 	EXPECT_FALSE(persistent.ContainsValue("EmuCore/GS", "StereoFix_ExtendBorder"));
 	EXPECT_FLOAT_EQ(persistent.GetFloatValue("EmuCore/GS", "StereoSeparation"), 25);
 	EXPECT_EQ(persistent.GetStringValue("Unrelated", "Key"), "keep");
+}
+
+#ifdef ENABLE_LIBRASHADER
+TEST(PresentationEffects, GuestHDKeepsSoHTuningAndParameterStorage)
+{
+	const std::string settings = EmuFolders::Settings;
+	EmuFolders::Settings = "nonexistent-guest-hd-test-settings";
+	const auto params = LoadLibrashaderSavedParams(GUEST_HD_PRESET, {}, 0);
+	const auto other = LoadLibrashaderSavedParams("other.slangp", {}, 0);
+	EmuFolders::Settings = settings;
+
+	EXPECT_FLOAT_EQ(params.at("intres"), 0.0f);
+	EXPECT_FLOAT_EQ(params.at("interm"), 4.0f);
+	EXPECT_FLOAT_EQ(params.at("mshift"), 1.0f);
+	EXPECT_TRUE(ResolveLibrashaderPreset(GUEST_HD_PRESET, true).ends_with("crt-guest-advanced-hd-stereo.slangp"));
+	EXPECT_TRUE(ResolveLibrashaderPreset(GUEST_HD_PRESET).ends_with("crt-guest-advanced-hd.slangp"));
+	EXPECT_FLOAT_EQ(params.at("AS"), 0.2f);
+	EXPECT_FLOAT_EQ(params.at("shadowMask"), 0.0f);
+	EXPECT_FLOAT_EQ(params.at("masksize"), 2.0f);
+	EXPECT_FLOAT_EQ(params.at("bloom"), 0.35f);
+	EXPECT_FLOAT_EQ(params.at("mask_bloom"), 0.3f);
+	EXPECT_EQ(GetLibrashaderParamsSectionName(GUEST_HD_PRESET), "ae7158c9");
+	EXPECT_TRUE(other.empty());
+}
+#endif
+
+TEST(PresentationEffects, RenamingSoHPreservesDisabledState)
+{
+	MemorySettingsInterface settings;
+	constexpr const char* section = "EmuCore/GS";
+	settings.SetStringValue(section, "LibrashaderPreset", "CRT-Guest-HD (SoH)");
+	settings.SetBoolValue(section, "LibrashaderEnabled", false);
+	EXPECT_TRUE(MigrateLibrashaderSettings(settings));
+	EXPECT_EQ(settings.GetStringValue(section, "LibrashaderPreset"), GUEST_HD_PRESET);
+	EXPECT_FALSE(settings.GetBoolValue(section, "LibrashaderEnabled", true));
+	EXPECT_FALSE(MigrateLibrashaderSettings(settings));
+	EXPECT_EQ(GetLibrashaderPresets(settings, "CRT-Guest-HD (SoH)").size(), 1u);
+}
+
+TEST(PresentationEffects, LegacyCRTSettingsMigrateOnceAndPreserveOverrides)
+{
+	MemorySettingsInterface base, game;
+	constexpr const char* section = "EmuCore/GS";
+	base.SetBoolValue(section, "StereoFix_EnableCRTFilter", true);
+	base.SetFloatValue(section, "StereoFix_Temperature", 0.55f);
+	EXPECT_TRUE(MigrateLibrashaderSettings(base));
+	EXPECT_TRUE(base.GetBoolValue(section, "LibrashaderEnabled"));
+	EXPECT_EQ(base.GetStringValue(section, "LibrashaderPreset"), GUEST_HD_PRESET);
+	EXPECT_FLOAT_EQ(base.GetFloatValue(section, "StereoFix_Temperature"), 0.55f);
+	EXPECT_FALSE(base.ContainsValue(section, "StereoFix_EnableCRTFilter"));
+	EXPECT_FALSE(MigrateLibrashaderSettings(base));
+
+	EXPECT_FALSE(MigrateLibrashaderSettings(game));
+	EXPECT_FALSE(game.ContainsValue(section, "LibrashaderEnabled"));
+	game.SetBoolValue(section, "StereoFix_EnableCRTFilter", false);
+	EXPECT_TRUE(MigrateLibrashaderSettings(game));
+	EXPECT_FALSE(game.GetBoolValue(section, "LibrashaderEnabled", true));
+	EXPECT_FALSE(game.ContainsValue(section, "LibrashaderPreset"));
+
+	game.SetStringValue(section, "LibrashaderPreset", "other.slangp");
+	game.SetBoolValue(section, "StereoFix_EnableCRTFilter", true);
+	EXPECT_TRUE(MigrateLibrashaderSettings(game));
+	EXPECT_EQ(game.GetStringValue(section, "LibrashaderPreset"), "other.slangp");
+	EXPECT_FALSE(game.GetBoolValue(section, "LibrashaderEnabled", true));
+}
+
+TEST(PresentationEffects, PresetsFollowCustomAdjustmentsAndWrapToPosition)
+{
+	using namespace StereoscopyOverlay;
+	MemorySettingsInterface base;
+	base.SetStringList("ShaderPresets", "Path", {"a.slangp", "b.slangp"});
+	const auto presets = GetLibrashaderPresets(base, "b.slangp");
+	ASSERT_EQ(presets.size(), 3u);
+	EXPECT_EQ(presets.front(), GUEST_HD_PRESET);
+	EXPECT_EQ(GetLibrashaderLabel(presets.back()), "b");
+	EXPECT_EQ(GetLibrashaderPresets(base, "game.slangp").size(), 4u);
+
+	Navigation nav;
+	nav.preset_count = presets.size();
+	nav.Switch(1);
+	nav.Move(static_cast<int>(GetSettings(Tab::Shaders).size()));
+	for (size_t i = 0; i < presets.size(); i++)
+	{
+		EXPECT_EQ(nav.Index(), GetSettings().size() + 1 + i);
+		nav.Move(1);
+	}
+	EXPECT_EQ(nav.Index(), GetSettings().size());
+	nav.Move(1);
+	EXPECT_EQ(nav.selected[1], 0u);
+}
+
+TEST(PresentationEffects, PresetSelectionSurvivesPreviewAndSave)
+{
+	using namespace StereoscopyOverlay;
+	MemorySettingsInterface preview, game;
+	SettingsTransaction changes;
+	changes.Set("LibrashaderEnabled", "true", "true");
+	changes.Set("LibrashaderPreset", "first.slangp", "first.slangp");
+	changes.Set("LibrashaderPreset", "second.slangp", "second.slangp");
+	changes.ApplyPreview(preview);
+	EXPECT_FALSE(game.ContainsValue("EmuCore/GS", "LibrashaderPreset"));
+	changes.Commit(game);
+	for (auto* settings : {&preview, &game})
+	{
+		Pcsx2Config::GSOptions options;
+		SettingsLoadWrapper load(*settings);
+		options.LoadSave(load);
+		EXPECT_TRUE(options.LibrashaderEnabled);
+		EXPECT_EQ(options.LibrashaderPreset, "second.slangp");
+	}
 }

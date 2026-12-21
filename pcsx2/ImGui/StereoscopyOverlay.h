@@ -74,6 +74,7 @@ namespace StereoscopyOverlay
 		Tab tab = Tab::Stereoscopy;
 		std::array<size_t, 2> selected{};
 		std::array<size_t, 2> first{};
+		size_t preset_count = 0;
 		size_t Index() const;
 		void Move(int direction);
 		void Switch(int direction);

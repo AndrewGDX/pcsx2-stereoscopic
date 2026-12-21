@@ -10,6 +10,7 @@
 #include "common/SmallString.h"
 #include "Config.h"
 #include "GS.h"
+#include "GS/LibrashaderParams.h"
 #include "CDVD/CDVDcommon.h"
 #include "Host.h"
 #include "Host/AudioStream.h"
@@ -909,7 +910,8 @@ bool Pcsx2Config::GSOptions::OptionsAreEqual(const GSOptions& right) const
 		OpEqu(StereoFix_EnableAutoGamma) &&
 		OpEqu(StereoFix_EnableLuminanceBlend) &&
 		OpEqu(StereoFix_EnableLevels) &&
-		OpEqu(StereoFix_EnableCRTFilter) &&
+		OpEqu(LibrashaderPreset) &&
+		OpEqu(LibrashaderPresetParams) &&
 		OpEqu(PNGCompressionLevel) &&
 		OpEqu(SaveDrawStart) &&
 		OpEqu(SaveDrawCount) &&
@@ -1220,6 +1222,20 @@ bool Pcsx2Config::GSOptions::RestartOptionsAreEqual(const GSOptions& right) cons
 		   OpEqu(ExclusiveFullscreenControl);
 }
 
+void Pcsx2Config::GSOptions::LoadLibrashaderPresetParams(std::string_view game_serial, u32 game_crc)
+{
+#ifdef ENABLE_LIBRASHADER
+	LibrashaderPresetParams.clear();
+	StringUtil::StripWhitespace(&LibrashaderPreset);
+	Path::ToNativePath(&LibrashaderPreset);
+	if (LibrashaderPreset.empty())
+		return;
+
+	for (auto& [key, value] : LoadLibrashaderSavedParams(LibrashaderPreset, game_serial, game_crc))
+		LibrashaderPresetParams.emplace_back(std::move(key), value);
+#endif
+}
+
 void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 {
 	SettingsWrapSection("EmuCore/GS");
@@ -1309,6 +1325,7 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	SettingsWrapBitBoolEx(UserHacks_DrawBuffering, "UserHacks_DrawBuffering");
 	SettingsWrapBitBoolEx(FXAA, "fxaa");
 	SettingsWrapBitBool(ShadeBoost);
+	SettingsWrapBitBool(LibrashaderEnabled);
 	SettingsWrapBitBoolEx(DumpGSData, "DumpGSData");
 	SettingsWrapBitBoolEx(SaveRT, "SaveRT");
 	SettingsWrapBitBoolEx(SaveFrame, "SaveFrame");
@@ -1383,7 +1400,6 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	SettingsWrapEntry(StereoFix_EnableAutoGamma);
 	SettingsWrapEntry(StereoFix_EnableLuminanceBlend);
 	SettingsWrapEntry(StereoFix_EnableLevels);
-	SettingsWrapEntry(StereoFix_EnableCRTFilter);
 
 	SettingsWrapBitfieldEx(CAS_Sharpness, "CASSharpness");
 	SettingsWrapBitfieldEx(Dithering, "dithering_ps2");
@@ -1412,6 +1428,7 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	SettingsWrapBitfield(ShadeBoost_Contrast);
 	SettingsWrapBitfield(ShadeBoost_Saturation);
 	SettingsWrapBitfield(ShadeBoost_Gamma);
+	SettingsWrapEntry(LibrashaderPreset);
 	SettingsWrapBitfield(ExclusiveFullscreenControl);
 	SettingsWrapBitfieldEx(PNGCompressionLevel, "png_compression_level");
 	SettingsWrapBitfieldEx(SaveDrawStart, "SaveDrawStart");

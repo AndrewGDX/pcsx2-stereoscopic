@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "GS/LibrashaderParams.h"
 #include "Achievements.h"
 #include "BuildVersion.h"
 #include "CDVD/CDVD.h"
@@ -669,6 +670,12 @@ void VMManager::LoadCoreSettings(SettingsInterface& si)
 	EmuConfig.GS.MaskUserHacks();
 	EmuConfig.GS.MaskUpscalingHacks();
 
+#ifdef ENABLE_LIBRASHADER
+	EmuConfig.GS.LibrashaderPresetParams.clear();
+	if (EmuConfig.GS.LibrashaderEnabled && !EmuConfig.GS.LibrashaderPreset.empty())
+		EmuConfig.GS.LoadLibrashaderPresetParams(GetSerialForGameSettings(), GetDiscCRC());
+#endif
+
 	// Force MTVU off when playing back GS dumps, it doesn't get used.
 	if (GSDumpReplayer::IsReplayingDump())
 		EmuConfig.Speedhacks.vuThread = false;
@@ -825,10 +832,14 @@ void VMManager::RefreshStereoscopySettings()
 			values.SetStringValue("EmuCore/GS", setting.key,
 				effective->GetStringValue("EmuCore/GS", setting.key, fallback.c_str()).c_str());
 		}
+		for (const char* key : {"LibrashaderEnabled", "LibrashaderPreset"})
+			values.SetStringValue("EmuCore/GS", key, effective->GetStringValue("EmuCore/GS", key, defaults.GetStringValue("EmuCore/GS", key).c_str()).c_str());
 		SettingsLoadWrapper load(values);
 		EmuConfig.GS.LoadSave(load);
 		StereoscopyOverlay::ApplyPreview(EmuConfig.GS);
 	}
+	if (EmuConfig.GS.LibrashaderEnabled && (!old_config.GS.LibrashaderEnabled || EmuConfig.GS.LibrashaderPreset != old_config.GS.LibrashaderPreset))
+		EmuConfig.GS.LoadLibrashaderPresetParams(GetSerialForGameSettings(), GetDiscCRC());
 	CheckForGSConfigChanges(old_config);
 }
 
@@ -1060,6 +1071,8 @@ bool VMManager::UpdateGameSettingsLayer()
 			Console.Error("Failed to parse game settings ini '%s'", new_interface->GetFileName().c_str());
 			new_interface.reset();
 		}
+		else if (MigrateLibrashaderSettings(*new_interface) && !new_interface->Save())
+			Console.Warning("Could not save migrated shader settings.");
 	}
 
 	std::string input_profile_name;

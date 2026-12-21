@@ -24,6 +24,11 @@
 #include <fstream>
 #include <functional>
 
+#ifdef ENABLE_LIBRASHADER
+#include "GS/LibrashaderParams.h"
+#include <librashader/librashader.h>
+#endif
+
 const char* ShaderEntryPoint(ShaderConvert value)
 {
 	switch (value)
@@ -252,6 +257,9 @@ GSDevice::~GSDevice()
 {
 	// should've been cleaned up in Destroy()
 	pxAssert(m_pool[0].empty() && m_pool[1].empty() && !m_merge && !m_weavebob && !m_blend && !m_mad && !m_target_tmp && !m_cas);
+#ifdef ENABLE_LIBRASHADER
+	pxAssert(!m_librashader[0] && !m_librashader[1]);
+#endif
 }
 
 const char* GSDevice::RenderAPIToString(RenderAPI api)
@@ -389,6 +397,11 @@ void GSDevice::Destroy()
 {
 	ClearCurrent();
 	PurgePool();
+#ifdef ENABLE_LIBRASHADER
+	ResetLibrashader();
+	if (m_librashader_pending_preset.valid())
+		m_librashader_pending_preset.wait();
+#endif
 }
 
 bool GSDevice::AcquireWindow(bool recreate_window)
@@ -1077,6 +1090,13 @@ void GSDevice::ClearCurrent()
 	delete m_mad;
 	delete m_target_tmp;
 	delete m_cas;
+#ifdef ENABLE_LIBRASHADER
+	for (u32 eye = 0; eye < 2; eye++)
+	{
+		delete std::exchange(m_librashader_input[eye], nullptr);
+		delete std::exchange(m_librashader[eye], nullptr);
+	}
+#endif
 
 	m_merge = nullptr;
 	m_weavebob = nullptr;
@@ -1353,6 +1373,162 @@ void GSDevice::CAS(GSTexture*& tex, GSVector4i& src_rect, GSVector4& src_uv, con
 	src_uv = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
 }
 
+#ifdef ENABLE_LIBRASHADER
+void GSDevice::ResetLibrashader()
+{
+	for (u32 eye = 0; eye < m_librashader_eyes; eye++)
+	{
+		DestroyLibrashaderFilterChain(eye);
+		delete std::exchange(m_librashader_input[eye], nullptr);
+		delete std::exchange(m_librashader[eye], nullptr);
+	}
+	m_librashader_eyes = 0;
+	m_librashader_frame_count = 0;
+	m_librashader_loaded_preset.clear();
+	m_librashader_queued_preset.clear();
+	m_librashader_applied_params.clear();
+	m_librashader_compile_status = {};
+	++m_librashader_request_id;
+}
+
+bool GSDevice::PrepareLibrashader(u32 eyes)
+{
+	const std::string& preset = GSConfig.LibrashaderPreset;
+	const bool enabled = GSConfig.LibrashaderEnabled && !preset.empty();
+	if (!enabled && !m_librashader_eyes)
+		return false;
+	const u32 generation = GetLibrashaderReloadGeneration();
+	auto& status = m_librashader_compile_status;
+	const auto& params = GSConfig.LibrashaderPresetParams;
+	if (m_librashader_eyes && (!enabled || m_librashader_eyes != eyes || m_librashader_queued_preset != preset ||
+		m_librashader_generation != generation || (params.empty() && !m_librashader_applied_params.empty())))
+	{
+		ResetLibrashader();
+	}
+
+	if (!enabled || status.state == LibrashaderCompileState::Failed)
+		return false;
+
+	// Drain stale work before launching another future. Replacing an active future blocks the GS thread. (AI-assisted)
+	if (m_librashader_pending_preset.valid())
+	{
+		if (m_librashader_pending_preset.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+			return false;
+		auto result = m_librashader_pending_preset.get();
+		if (result.request_id != m_librashader_request_id)
+			return false;
+		if (!result.success)
+		{
+			status.state = LibrashaderCompileState::Failed;
+			status.error_message = std::move(result.error_message);
+			Console.Error("librashader: %s", status.error_message.c_str());
+			return false;
+		}
+		for (u32 eye = 0; eye < eyes; eye++)
+		{
+			if (!CreateLibrashaderFilterChain(eye, result.preset_path))
+			{
+				status.state = LibrashaderCompileState::Failed;
+				status.error_message = "Failed to create filter chain";
+				return false;
+			}
+		}
+		Console.WriteLn("librashader: Loaded '%s' for %u eye(s).", preset.c_str(), eyes);
+		m_librashader_loaded_preset = preset;
+		status.state = LibrashaderCompileState::Ready;
+	}
+
+	if (m_librashader_loaded_preset.empty())
+	{
+		m_librashader_eyes = eyes;
+		m_librashader_generation = generation;
+		m_librashader_queued_preset = preset;
+		status.state = LibrashaderCompileState::Compiling;
+		status.preset_name = Path::GetFileName(preset);
+		status.request_id = ++m_librashader_request_id;
+		status.started_ticks = GetCPUTicks();
+		m_librashader_pending_preset = std::async(std::launch::async,
+			[id = status.request_id, path = ResolveLibrashaderPreset(preset, eyes == 2)]() {
+				LibrashaderPresetLoadResult result;
+				result.request_id = id;
+				result.preset_path = path;
+				libra_shader_preset_t parsed = nullptr;
+				if (libra_error_t err = libra_preset_create(path.c_str(), &parsed))
+					result.error_message = GetLibrashaderError(err);
+				else
+				{
+					libra_preset_free(&parsed);
+					result.success = true;
+				}
+				return result;
+			});
+		return false;
+	}
+
+	if (m_librashader_applied_params != params)
+	{
+		for (u32 eye = 0; eye < eyes; eye++)
+			ApplyLibrashaderChainParams(eye, params);
+		m_librashader_applied_params = params;
+		status.params_applied = status.params_total = static_cast<u32>(params.size());
+	}
+	return true;
+}
+
+GSTexture* GSDevice::CreateLibrashaderTarget(int width, int height)
+{
+	return CreateRenderTarget(width, height, GSTexture::Format::Color, false);
+}
+
+GSTexture* GSDevice::RunLibrashader(u32 eye, GSTexture* source, const GSVector4& uv, const GSVector4& rect,
+	PresentShader shader, const GSPresentationEffects::Parameters& effects, Filter filter)
+{
+	const int width = static_cast<int>(std::ceil(rect.z - rect.x));
+	const int height = static_cast<int>(std::ceil(rect.w - rect.y));
+	if (width <= 0 || height <= 0)
+		return nullptr;
+	// Keep the two histories independent and avoid round trips through the pool. (AI-assisted)
+	GSTexture*& input = m_librashader_input[eye];
+	GSTexture*& output = m_librashader[eye];
+	// Slang uses the cropped source size to calculate scanlines. Built-in TV filters
+	// still need to render on the display pixel grid. (AI-assisted)
+	int input_width = shader == PresentShader::COPY ?
+		std::max(1, static_cast<int>(std::round((uv.z - uv.x) * source->GetWidth()))) : width;
+	int input_height = shader == PresentShader::COPY ?
+		std::max(1, static_cast<int>(std::round((uv.w - uv.y) * source->GetHeight()))) : height;
+	// SoH runs Guest on a 1280x480 buffer containing both eyes. Split that
+	// grid per eye so the blur and afterglow never cross the seam. (AI-assisted)
+	if (GSConfig.LibrashaderPreset == GUEST_HD_PRESET && shader == PresentShader::COPY)
+	{
+		input_width = m_librashader_eyes == 2 ? 640 : 1280;
+		input_height = 480;
+	}
+	const auto resize = [this](GSTexture*& target, int w, int h) {
+		if (!target || target->GetWidth() != w || target->GetHeight() != h)
+		{
+			delete std::exchange(target, CreateLibrashaderTarget(w, h));
+			if (!target)
+				return false;
+		}
+		InvalidateRenderTarget(target);
+		return true;
+	};
+	if (!resize(input, input_width, input_height) || !resize(output, width, height))
+		return nullptr;
+	PresentRect(source, uv, input, GSVector4(input->GetRect()), shader, effects, filter);
+	const bool success = DoLibrashader(eye, input, output);
+	if (!success)
+	{
+		m_librashader_compile_status.state = LibrashaderCompileState::Failed;
+		m_librashader_compile_status.error_message = "Failed to render preset";
+		return nullptr;
+	}
+	output->SetState(GSTexture::State::Dirty);
+	if (eye + 1 == m_librashader_eyes)
+		++m_librashader_frame_count;
+	return output;
+}
+#endif
 bool GSHWDrawConfig::BlendState::IsEffective(ColorMaskSelector colormask) const
 {
 	return enable && (((colormask.key & 7u) && (src_factor != GSDevice::CONST_ONE || dst_factor != GSDevice::CONST_ZERO)) ||

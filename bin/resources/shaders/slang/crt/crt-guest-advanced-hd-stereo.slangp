@@ -1,0 +1,5 @@
+#reference "crt-guest-advanced-hd.slangp"
+# SoH's 800x600 glow and bloom targets span two side-by-side eyes. (AI-assisted)
+scale_x6 = 400.0
+scale_x7 = 400.0
+scale_x8 = 400.0

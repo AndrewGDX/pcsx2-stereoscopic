@@ -438,6 +438,9 @@ private:
 
 	std::vector<VkPipeline> m_convert;
 	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_present{};
+#ifdef ENABLE_LIBRASHADER
+	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_present_offscreen{};
+#endif
 	std::array<VkPipeline, 2> m_merge{};
 	std::array<VkPipeline, NUM_INTERLACE_SHADERS> m_interlace{};
 	VkPipeline m_colclip_setup_pipelines[2][2] = {}; // [depth][feedback_loop]
@@ -695,6 +698,13 @@ public:
 	void SetScissor(const GSVector4i& scissor);
 	void SetPipeline(VkPipeline pipeline);
 
+#ifdef ENABLE_LIBRASHADER
+	bool CreateLibrashaderFilterChain(u32 eye, const std::string& preset_path) override;
+	void DestroyLibrashaderFilterChain(u32 eye) override;
+	bool DoLibrashader(u32 eye, GSTexture* sTex, GSTexture* dTex) override;
+	void ApplyLibrashaderChainParams(u32 eye, const std::vector<std::pair<std::string, float>>& params) override;
+#endif
+
 private:
 	enum DIRTY_FLAG : u32
 	{
@@ -783,4 +793,7 @@ private:
 
 	// current pipeline selector - we save this in the struct to avoid re-zeroing it every draw
 	PipelineSelector m_pipeline_selector = {};
+
+#ifdef ENABLE_LIBRASHADER
+#endif
 };

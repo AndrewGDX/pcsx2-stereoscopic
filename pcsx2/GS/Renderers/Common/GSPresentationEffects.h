@@ -21,7 +21,6 @@ namespace GSPresentationEffects
 		Contrast = 8,
 		Blend = 16,
 		Levels = 32,
-		CRT = 64,
 		FlipY = 128,
 	};
 	enum class Eye
@@ -99,8 +98,6 @@ namespace GSPresentationEffects
 			p.levels_scale = 255.0f / (255.0f - Finite(options.StereoFix_WhiteLevel, 0, 32) - p.black_point * 255.0f);
 			p.temperature = Finite(options.StereoFix_Temperature, -1, 1) * 0.1f;
 		}
-		if (options.StereoFix_EnableCRTFilter)
-			p.flags |= CRT;
 		return p;
 	}
 } // namespace GSPresentationEffects
