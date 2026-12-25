@@ -5,7 +5,7 @@
 #include "GS/GS.h"
 #include "Host.h"
 #include "MTGS.h"
-#include "VMManager.h"
+#include "common/Console.h"
 #include "ImGui/ImGuiManager.h"
 
 #include <android/native_window_jni.h>
@@ -82,6 +82,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_armsx2_runtime_MetaStereoSupport_nati
 	jboolean gameplay, jboolean surface, jstring failure)
 {
 	const char* message = failure ? env->GetStringUTFChars(failure, nullptr) : nullptr;
+	bool report_failure;
 	{
 		std::lock_guard lock(s_mutex);
 		s_detected = detected;
@@ -89,9 +90,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_armsx2_runtime_MetaStereoSupport_nati
 		s_foreground = foreground;
 		s_gameplay = gameplay;
 		s_surface = surface;
+		report_failure = message && *message && s_failure != message;
 		s_failure = message ? message : "";
 		UpdateDesired();
 	}
+	if (report_failure)
+		Console.WarningFmt("Meta: {}", message);
 	if (message)
 		env->ReleaseStringUTFChars(failure, message);
 	ScheduleSettings();
@@ -149,6 +153,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_armsx2_runtime_MetaStereoSupport_nati
 				if (!s_composition.Commit(static_cast<uint64_t>(generation), stereo))
 					return;
 			}
+			Console.WriteLnFmt("Meta: committed {} surface (generation {}).", stereo ? "stereo" : "mono", generation);
 			if (MTGS::IsOpen())
 			{
 				GSUpdateConfig(config);

@@ -195,6 +195,9 @@ static bool OpenGSDevice(GSRendererType renderer, bool clear_state_on_fail, bool
 	bool okay = g_gs_device->Create(vsync_mode, allow_present_throttle);
 	if (okay)
 	{
+		if (MetaStereo_Detected())
+			Console.WriteLnFmt("Meta: initializing overlay on {}x{} at {}% OSD scale (Meta output selected: {}).",
+				g_gs_device->GetWindowWidth(), g_gs_device->GetWindowHeight(), GSConfig.OsdScale, GSConfig.StereoMode == GSStereoMode::Meta);
 		okay = ImGuiManager::Initialize();
 		if (!okay)
 			Console.Error("Failed to initialize ImGuiManager");
@@ -352,7 +355,13 @@ static bool OpenGSRenderer(GSRendererType renderer, u8* basemem)
 	GSCurrentRenderer = renderer;
 	DisplayXR_SetHardwareRendering(renderer != GSRendererType::SW && renderer != GSRendererType::Null);
 	MetaStereo_SetRendering(GSConfig.StereoMode == GSStereoMode::Meta, renderer != GSRendererType::SW && renderer != GSRendererType::Null);
-	GSConfig.StereoMetaReady = MetaStereo_Ready();
+	// A quick restart can reuse a surface that is still composed in stereo.
+	const bool meta_ready = MetaStereo_Ready();
+	if (GSConfig.StereoMetaReady != meta_ready)
+	{
+		GSConfig.StereoMetaReady = meta_ready;
+		ImGuiManager::WindowResized();
+	}
 
 	// The software renderer's GetOutput() offsets the read itself; everything else reads the
 	// whole framebuffer and leaves the offset to the presenter. Set before any renderer is
@@ -620,8 +629,9 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 	GSConfig = config;
 	DisplayXR_SetSelected(GSConfig.StereoMode == GSStereoMode::DisplayXR);
 	DisplayXR_SetHardwareRendering(renderer != GSRendererType::SW && renderer != GSRendererType::Null);
-	MetaStereo_SetRendering(GSConfig.StereoMode == GSStereoMode::Meta, renderer != GSRendererType::SW && renderer != GSRendererType::Null);
-	GSConfig.StereoMetaReady = MetaStereo_Ready();
+	// OpenGSRenderer publishes hardware availability after device/ImGui
+	// startup. Don't start the Android transition timeout during shader compilation.
+	GSConfig.StereoMetaReady = false;
 	if (DisplayXR_Selected() || GSConfig.StereoMode == GSStereoMode::Meta)
 	{
 		GSConfig.LsfgEnabled = false;
@@ -663,6 +673,7 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 
 void GSclose()
 {
+	MetaStereo_SetRendering(false, false);
 	CloseGSRenderer();
 	CloseGSDevice(true);
 	Host::ReleaseRenderWindow();

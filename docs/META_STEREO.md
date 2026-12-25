@@ -91,6 +91,19 @@ surface recreation, capability/renderer loss, device-mode filtering and copying
 native overlays into both eyes. JVM tests cover per-eye buffer sizing, one-time
 default eligibility and settings persistence/overrides.
 
+## Quest launch regression (issue #3)
+
+With the default 65% OSD scale, start a game in a 500×800 panel. Check that
+the game reaches its first frame, then resize the panel and toggle Meta output.
+The native overlay should retain its per-eye size. Repeat with Vulkan and OpenGL.
+The Android and desktop ImGui tests run the first frame at this scale with
+assertions enabled. Headset composition still needs device testing.
+
+If launch fails, collect the emulator log and Android crash log immediately
+afterwards (`adb logcat -b crash -d`). Include the APK version and panel size.
+Look for the `Meta:` overlay initialization, surface commit or fallback messages.
+The OpenXR permission belongs to the separate DisplayXR path.
+
 ## External tester checklist
 
 No hardware or Android emulator validation was performed for this implementation.

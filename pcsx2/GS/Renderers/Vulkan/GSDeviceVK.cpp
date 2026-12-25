@@ -7696,9 +7696,8 @@ void GSDeviceVK::RenderImGui()
 				for (int i = 0; i < cmd_list->VtxBuffer.Size; i++)
 				{
 					dst[i] = src[i];
-					if (rotate)
-						rotate_pixel(src[i].pos.x, src[i].pos.y, dst[i].pos.x, dst[i].pos.y);
-					dst[i].pos.x += eye_offset;
+					// Match the clip rectangle: the eye offset is in logical pixels.
+					rotate_pixel(src[i].pos.x + eye_offset, src[i].pos.y, dst[i].pos.x, dst[i].pos.y);
 				}
 			}
 			m_vertex_stream_buffer.CommitMemory(size);

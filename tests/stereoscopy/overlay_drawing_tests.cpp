@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0+
+#include "ImGui/ImGuiStyleScale.h"
 #include "ImGui/StereoscopyDrawing.h"
 #include "imgui_internal.h"
 #include "imgui_freetype.h"
@@ -6,12 +7,45 @@
 #include <cmath>
 #include <vector>
 
-// These tests exercise the real draw-list implementation without a renderer,
-// font atlas, or platform backend. No font loading is involved.
+// Use ImGui's bundled loader without linking the platform FreeType dependencies.
 namespace ImGuiFreeType
 {
-	const ImFontLoader* GetFontLoader() { return nullptr; }
+	const ImFontLoader* GetFontLoader() { return ImFontAtlasGetFontLoaderForStbTruetype(); }
 } // namespace ImGuiFreeType
+
+TEST(StereoOverlayDrawing, QuestPanelRespectsFirstFrameStyleLimits)
+{
+	ImGui::CreateContext();
+	ImGuiIO& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+	io.DisplaySize = ImVec2(500, 800);
+
+	// 500x800 at the Android default 65% OSD scale, plus resize and user overrides.
+	for (float scale : {0.65f, 0.5f, 0.8125f, 0.99f, 1.0f, 1.5f, 2.0f})
+	{
+		SCOPED_TRACE(scale);
+		ImGuiStyle& style = ImGui::GetStyle();
+		style = ImGuiStyle();
+		ImGuiManager::ScaleStyle(style, scale);
+		EXPECT_GE(style.WindowMinSize.x, 1.0f);
+		EXPECT_GE(style.WindowMinSize.y, 1.0f);
+		EXPECT_GT(style.WindowBorderHoverPadding, 0.0f);
+		if (scale >= 1.0f)
+			EXPECT_EQ(style.WindowMinSize.x, std::floor(scale));
+		ImGui::NewFrame();
+		ImGui::EndFrame();
+	}
+	ImGui::DestroyContext();
+}
+
+TEST(StereoOverlayDrawing, MetaPackingKeepsTheSameScaleAsTheMonoPanel)
+{
+	EXPECT_FLOAT_EQ(ImGuiManager::MetaPanelScale(1.25f, 1000, 800), 1.0f);
+	EXPECT_FLOAT_EQ(ImGuiManager::MetaPanelScale(3.2f, 2560, 720), 1.6f);
+	EXPECT_FLOAT_EQ(ImGuiManager::MetaPanelScale(1.5f, 1000, 1200), 1.5f);
+	EXPECT_FLOAT_EQ(ImGuiManager::MetaPanelScale(1.0f, 0, 0), 1.0f);
+}
 
 TEST(StereoOverlayDrawing, CheckboxFramesSurviveAndroidAndDesktopScales)
 {

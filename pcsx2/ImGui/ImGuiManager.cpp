@@ -8,7 +8,7 @@
 #include "GS/Renderers/Common/GSHeadlessPresent.h"
 #include "Host.h"
 #include "ImGui/StereoscopyOverlay.h"
-#include "GS/MetaStereo.h"
+#include "ImGui/ImGuiStyleScale.h"
 #include "IconsFontAwesome.h"
 #include "ImGui/FullscreenUI.h"
 #include "ImGui/ImGuiFullscreen.h"
@@ -155,6 +155,18 @@ void ImGuiManager::SetFonts(std::vector<FontInfo> info)
 	}
 }
 
+static float GetOverlayWindowScale()
+{
+	if (!g_gs_device)
+		return 1.0f;
+
+	const float scale = g_gs_device->GetWindowScale();
+	if (GSConfig.StereoMode != GSStereoMode::Meta || !GSConfig.StereoMetaReady)
+		return scale;
+
+	return ImGuiManager::MetaPanelScale(scale, g_gs_device->GetWindowWidth(), g_gs_device->GetWindowHeight());
+}
+
 bool ImGuiManager::Initialize()
 {
 	if (!LoadFontData())
@@ -163,7 +175,7 @@ bool ImGuiManager::Initialize()
 		return false;
 	}
 
-	s_global_scale = std::max(0.5f, g_gs_device->GetWindowScale() * (GSConfig.OsdScale / 100.0f));
+	s_global_scale = std::max(0.5f, GetOverlayWindowScale() * (GSConfig.OsdScale / 100.0f));
 	s_scale_changed = false;
 
 	ImGuiContext& g = *ImGui::CreateContext();
@@ -340,7 +352,7 @@ void ImGuiManager::ReloadFonts()
 
 void ImGuiManager::UpdateScale()
 {
-	const float window_scale = g_gs_device ? g_gs_device->GetWindowScale() : 1.0f;
+	const float window_scale = GetOverlayWindowScale();
 	const float scale = std::max(window_scale * (EmuConfig.GS.OsdScale / 100.0f), 0.5f);
 
 	if ((!ImGuiFullscreen::UpdateLayoutScale()) && scale == s_global_scale)
@@ -406,7 +418,6 @@ void ImGuiManager::SetStyle()
 {
 	ImGuiStyle& style = ImGui::GetStyle();
 	style = ImGuiStyle();
-	style.WindowMinSize = ImVec2(1.0f, 1.0f);
 
 	ImVec4* colors = style.Colors;
 	colors[ImGuiCol_Text] = ImVec4(0.95f, 0.96f, 0.98f, 1.00f);
@@ -466,7 +477,7 @@ void ImGuiManager::SetStyle()
 	style.TabRounding = 5.0f;
 	style.ScrollbarRounding = 5.0f;
 
-	style.ScaleAllSizes(s_global_scale);
+	ScaleStyle(style, s_global_scale);
 }
 
 void ImGuiManager::SetKeyMap()

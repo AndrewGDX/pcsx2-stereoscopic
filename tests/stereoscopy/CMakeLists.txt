@@ -19,7 +19,7 @@ target_link_libraries(stereoscopy_policy_tests PRIVATE gtest)
 add_test(NAME stereoscopy_policy_tests COMMAND stereoscopy_policy_tests)
 
 # Compile against both bundled APIs: desktop-only tests cannot catch Android's
-# older AddRect(flags, thickness) signature. Fonts are intentionally unused.
+# older AddRect(flags, thickness) signature. Use the bundled font loader for headless frames.
 foreach(api IN ITEMS android desktop)
     if(api STREQUAL "android")
         set(imgui_dir "${ARMSX2_ROOT}/platforms/android/app/src/main/cpp/3rdparty/imgui")
@@ -34,6 +34,7 @@ foreach(api IN ITEMS android desktop)
         "${imgui_dir}/src/imgui_widgets.cpp")
     target_include_directories(stereo_overlay_${api}_tests PRIVATE
         "${ARMSX2_ROOT}/pcsx2" "${imgui_dir}/include" "${imgui_dir}/src")
+    target_compile_definitions(stereo_overlay_${api}_tests PRIVATE IMGUI_ENABLE_STB_TRUETYPE)
     target_link_libraries(stereo_overlay_${api}_tests PRIVATE gtest)
     # Assertions reproduce the shipped debug APK's immediate overlay abort.
     if(NOT MSVC)
