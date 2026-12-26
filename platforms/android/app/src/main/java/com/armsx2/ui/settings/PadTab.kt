@@ -182,6 +182,11 @@ fun PadTab(@Suppress("UNUSED_PARAMETER") state: MutableState<Settings>) {
             fontSize = 15.sp,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
         )
+        if (com.armsx2.input.QuestPad.onQuest) {
+            Text("Quest Touch: enable Gamepad mode in headset Settings → Devices → Controllers, " +
+                "then press Menu + Meta together in the game. Grips are L1/R1 and triggers are L2/R2.",
+                modifier = Modifier.padding(6.dp))
+        }
         // Per-game scope hint (#246): the buttons / sticks below follow the
         // Global/Game toggle at the top of the menu. Spell out the current tier
         // here since this tab scrolls far from that toggle.

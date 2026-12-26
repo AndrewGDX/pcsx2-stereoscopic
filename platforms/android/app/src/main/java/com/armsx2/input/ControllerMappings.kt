@@ -928,6 +928,15 @@ object ControllerMappings {
     // to serve never existed. Superseded by [resetAllControls], which sweeps by key prefix and
     // therefore cannot drift. Don't reintroduce an enumerated variant.
 
+    // Quest Touch has no physical D-pad. Honour explicit bindings for the OS
+    // modifier chord without changing the defaults of an external controller.
+    fun hasDpadBinding(code: Int, player: Int): Boolean {
+        val target = targetForPhysical(code, player) ?: return false
+        if (target != code) return true
+        val action = actions.first { it.targetKeyCode == code }
+        return resolveInt(playerPrefix(player) + KEY_PREFIX + action.id, KeyEvent.KEYCODE_UNKNOWN) == code
+    }
+
     fun targetForPhysical(physicalKeyCode: Int, player: Int = 0): Int? {
         // Unbound actions store KEYCODE_UNKNOWN; never let a stray UNKNOWN event match
         // one (it would otherwise map to the first unbound action's PS2 button).

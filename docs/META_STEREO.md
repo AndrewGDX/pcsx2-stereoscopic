@@ -29,6 +29,26 @@ returning to the library restores mono composition. Output rotation, frame
 generation and legacy phone-VR duplication are bypassed while `meta` is selected.
 Saved settings remain intact. Output resolution/scaling are interpreted per eye.
 
+## Quest Touch controls
+
+On Quest 3 and 3S, open **Settings → Devices → Controllers → Gamepad mode**
+in the headset and finish the tutorial. With the game focused, press **Menu +
+Meta** together. Look for the Gamepad mode notification. Press Meta to exit.
+Horizon OS controls availability for each app. If the notification never
+appears, use a Bluetooth pad or point and click the on-screen controls.
+
+Both thumbsticks stay analog. A/B/X/Y map to Cross/Circle/Square/Triangle,
+grips to L1/R1 and index triggers to L2/R2. The Touch D-pad chord has no
+default PS2 binding. The game uses the existing controller settings, including
+custom bindings. Horizon OS gives a connected Bluetooth gamepad priority.
+After disconnecting it, press Menu + Meta to resume Touch input.
+
+To test, try both sticks and all eight buttons in a game, then connect a
+Bluetooth pad and verify that it controls Player 1 and retains its D-pad.
+Check the same game on a phone with a physical gamepad.
+
+See [Meta's Gamepad mode instructions](https://www.meta.com/help/quest/1111200335142463/).
+
 ## Rendering and lifecycle
 
 The JSDK is a compile-only dependency; Horizon OS provides its implementation.

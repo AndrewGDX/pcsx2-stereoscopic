@@ -191,7 +191,7 @@ object PadRouter {
             val src = dev.sources
             val isPad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
                 (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-            if (!isPad) continue
+            if (!isPad || QuestPad.of(dev) == QuestPad.PLACEHOLDER) continue
             val descriptor = dev.descriptor ?: continue
             // A controller can enumerate as several nodes (a DualSense adds touchpad and motion
             // ones); keep the first GAMEPAD node, which is what claims a slot and carries the motor.
@@ -208,7 +208,7 @@ object PadRouter {
         if (syntheticPads.isNotEmpty() || directUsbSlots != 0) return true
         for (id in runCatching { InputDevice.getDeviceIds() }.getOrDefault(IntArray(0))) {
             val dev = InputDevice.getDevice(id) ?: continue
-            if (dev.isVirtual) continue
+            if (dev.isVirtual || QuestPad.of(dev) == QuestPad.PLACEHOLDER) continue
             val src = dev.sources
             if ((src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
                 (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
@@ -446,6 +446,9 @@ object PadRouter {
                 }
             }
         }
+        // Gamepad mode shares P1 without claiming it. A Bluetooth pad can take over
+        // immediately, even if Horizon keeps the Touch device connected.
+        if (QuestPad.of(dev) != QuestPad.OTHER) return 0
         for (i in 0 until maxSlots) {
             // A pinned slot belongs to its controller even while that controller is away;
             // handing it to the next pad to press a button is what the pin exists to prevent.

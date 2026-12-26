@@ -29,6 +29,8 @@
         android:maxSdkVersion="28"
         tools:ignore="ScopedStorage" />
 
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+
     <!-- Optional motion controls (Pad settings). Not required, so the Play install
          isn't gated for devices without a gyroscope. -->
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />

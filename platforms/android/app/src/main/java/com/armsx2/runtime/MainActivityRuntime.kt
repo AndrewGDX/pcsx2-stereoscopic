@@ -60,6 +60,7 @@ import com.armsx2.PlayTime
 import com.armsx2.i18n.str
 import com.armsx2.input.ControllerMappings
 import com.armsx2.input.HotkeyHoldState
+import com.armsx2.input.QuestPad
 import com.armsx2.input.SoftKeyboard
 import com.armsx2.runtime.MainActivityRuntime.Companion.internalBiosDir
 import com.armsx2.runtime.MainActivityRuntime.Companion.romsDirs
@@ -939,7 +940,7 @@ open class MainActivityRuntime : ComponentActivity() {
             var sawJoyCon = false
             for (id in InputDevice.getDeviceIds()) {
                 val dev = InputDevice.getDevice(id) ?: continue
-                if (dev.isVirtual) continue
+                if (dev.isVirtual || QuestPad.of(dev) != QuestPad.OTHER) continue
                 val s = dev.sources
                 val isPad = (s and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
                     (s and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
@@ -3500,10 +3501,9 @@ open class MainActivityRuntime : ComponentActivity() {
     // remap menu and it sticks. Gated to 0x057E so no other controller is affected; the
     // 0x10000 base sits far above any real Android keycode so it can never collide.
     private fun effectiveKeyCode(event: KeyEvent): Int {
-        if (event.keyCode == KeyEvent.KEYCODE_UNKNOWN && event.scanCode != 0 &&
-            InputDevice.getDevice(event.deviceId)?.vendorId == 0x057E) {
-            return 0x10000 + event.scanCode
-        }
+        if (event.keyCode != KeyEvent.KEYCODE_UNKNOWN || event.scanCode == 0) return event.keyCode
+        if (InputDevice.getDevice(event.deviceId)?.vendorId == 0x057E) return 0x10000 + event.scanCode
+        if (questPad(event.deviceId) == QuestPad.TOUCH) return QuestPad.button(event.scanCode)
         return event.keyCode
     }
 
@@ -3546,13 +3546,8 @@ open class MainActivityRuntime : ComponentActivity() {
         // The library screensaver sees every key first: any input resets its clock, and the press
         // that wakes it goes no further, so it can't also start a game.
         if (com.armsx2.ui.home.LibraryScreensaver.onKey(event)) return true
-        // Joy-Con buttons all arrive as KEYCODE_UNKNOWN (no Android key layout for 0x057E,
-        // so keyCode is always 0 — emulog-150). Rewrite to a stable scanCode-derived keycode
-        // ONCE here and re-dispatch, so EVERY downstream path — bind-capture, nav, AND the
-        // in-game Compose binding lookup reached via super.dispatchKeyEvent — sees the same
-        // real, matchable key. One seam beats patching each path; gated to 0x057E inside
-        // effectiveKeyCode() so no other controller is touched. Re-entry is single (the
-        // synthetic keycode is no longer UNKNOWN, so it doesn't rewrite again).
+        // Resolve missing Joy-Con and Quest key layouts before capture, navigation
+        // and gameplay. A mapped code is no longer UNKNOWN on re-entry.
         val effKc = effectiveKeyCode(event)
         if (effKc != event.keyCode) {
             return dispatchKeyEvent(
@@ -4274,6 +4269,9 @@ open class MainActivityRuntime : ComponentActivity() {
             return true
         }
 
+        if (physicalCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT &&
+            questPad(event.deviceId) == QuestPad.TOUCH && !ControllerMappings.hasDpadBinding(physicalCode, port)
+        ) return true
         val target = ControllerMappings.targetForPhysical(physicalCode, port) ?: return false
         // Pads that report a trigger both as an axis and as a key send KEYCODE_BUTTON_L2/R2
         // partway through the pull. The axis path already sends the bound control the
@@ -4848,7 +4846,19 @@ open class MainActivityRuntime : ComponentActivity() {
         }
     }
 
+    private val questPads = HashMap<Int, QuestPad>()
+    private fun questPad(id: Int): QuestPad {
+        if (!QuestPad.onQuest) return QuestPad.OTHER
+        return questPads.getOrPut(id) {
+            val device = InputDevice.getDevice(id) ?: return QuestPad.OTHER
+            QuestPad.of(device).also {
+                if (nativeReady.value && it != QuestPad.OTHER) NativeApp.emulog("Quest controller id=$id mode=$it")
+            }
+        }
+    }
+
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (ev.isFromSource(InputDevice.SOURCE_JOYSTICK) && questPad(ev.deviceId) == QuestPad.PLACEHOLDER) return true
         com.armsx2.ui.common.PadInput.onMotion(ev)
         if (com.armsx2.ui.home.LibraryScreensaver.onMotion(ev)) return true
         // Controller-input diagnostic (ARMSX2_JOYCON): logged before ANY gate so it
@@ -6047,14 +6057,13 @@ open class MainActivityRuntime : ComponentActivity() {
         // clearing/reassigning a D-pad direction in the Pad tab was previously ignored
         // here. The custom-stick→D-pad fold below is a SEPARATE binding and stays
         // active even when the physical D-pad is cleared.
-        val dpRightBound = ControllerMappings.targetForPhysical(KeyEvent.KEYCODE_DPAD_RIGHT, port) != null
-        val dpLeftBound = ControllerMappings.targetForPhysical(KeyEvent.KEYCODE_DPAD_LEFT, port) != null
-        val dpDownBound = ControllerMappings.targetForPhysical(KeyEvent.KEYCODE_DPAD_DOWN, port) != null
-        val dpUpBound = ControllerMappings.targetForPhysical(KeyEvent.KEYCODE_DPAD_UP, port) != null
-        var right = hatX > 0.5f && dpRightBound
-        var left = hatX < -0.5f && dpLeftBound
-        var down = hatY > 0.5f && dpDownBound
-        var up = hatY < -0.5f && dpUpBound
+        val touch = hatActive && questPad(ev.deviceId) == QuestPad.TOUCH
+        fun bound(code: Int) = if (touch) ControllerMappings.hasDpadBinding(code, port)
+            else ControllerMappings.targetForPhysical(code, port) != null
+        var right = hatX > 0.5f && bound(KeyEvent.KEYCODE_DPAD_RIGHT)
+        var left = hatX < -0.5f && bound(KeyEvent.KEYCODE_DPAD_LEFT)
+        var down = hatY > 0.5f && bound(KeyEvent.KEYCODE_DPAD_DOWN)
+        var up = hatY < -0.5f && bound(KeyEvent.KEYCODE_DPAD_UP)
 
         fun foldStick(axisX: Int, axisY: Int) {
             val x = ev.getAxisValue(axisX)
@@ -6246,13 +6255,16 @@ open class MainActivityRuntime : ComponentActivity() {
      *  controls (Auto mode) and the pause button while a pad is attached. */
     private val inputDeviceListener = object : android.hardware.input.InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) {
+            questPads.remove(deviceId)
             com.armsx2.ui.touch.TouchControls.refreshGamepadConnected()
         }
         override fun onInputDeviceChanged(deviceId: Int) {
+            questPads.remove(deviceId)
             triggerAxisKeys.forgetDevice(deviceId)
             com.armsx2.ui.touch.TouchControls.refreshGamepadConnected()
         }
         override fun onInputDeviceRemoved(deviceId: Int) {
+            questPads.remove(deviceId)
             triggerAxisKeys.forgetDevice(deviceId)
             com.armsx2.input.PadRouter.forgetDevice(deviceId)
             com.armsx2.ui.touch.TouchControls.refreshGamepadConnected()
